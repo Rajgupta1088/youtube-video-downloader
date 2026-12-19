@@ -1099,3 +1099,78 @@ footer aside {
     padding-top: 12px;
   }
 }
+.readyClip {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(430px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 30px 26px;
+  border: 1px solid var(--line);
+  border-radius: 25px;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 32px 96px #09062650;
+  text-align: center;
+}
+.readyClip::backdrop {
+  background: #070722a8;
+  backdrop-filter: blur(5px);
+}
+.readyClip .closeClip {
+  position: absolute;
+  right: 15px;
+  top: 15px;
+  padding: 6px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.doneClip {
+  display: inline-grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  background: #c9ffa8;
+  color: #164323;
+  border-radius: 50%;
+}
+.readyClip h2 {
+  font-size: 25px;
+  letter-spacing: -0.04em;
+  margin: 14px auto 20px;
+}
+.readyClip p {
+  font-size: 13px;
+  color: var(--mute);
+  margin: 0;
+}
+.clipDetails {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: start;
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 14px;
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
+}
+.clipDetails img {
+  width: 32%;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.readyClip .copyClip,
+.reopen {
+  justify-content: center;
+  gap: 7px;
+  margin: 10px auto;
+  color: var(--accent);
+  padding: 10px;
+  font-weight: 600;
+}
+.reopen {
+  color: #c9ffa8;
+}

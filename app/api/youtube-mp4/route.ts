@@ -1,3 +1,4 @@
+import { publish } from "../../../lib/downloads";
 import {
   mediaLink,
   choices,
@@ -52,7 +53,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 9 },
+    { version: 10 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -233,6 +234,7 @@ export async function POST(req: Request) {
       );
     if (size > 128 * 1024 * 1024)
       return new Response("Choose a video under 128 MiB.", { status: 413 });
+    if (payload.delivery === "link") return await publish(file, id + "." + ext);
     const folder = dir;
     const stream = createReadStream(file);
     stream.once(

@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -21,7 +21,17 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const [busy, loading] = useState(false);
   const [error, fail] = useState("");
   const [handoff, offer] = useState(false);
-  const [success, done] = useState("");
+  const [ready, setReady] = useState<{
+    path: string;
+    name: string;
+    size: number;
+    expires: number;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (ready) dialog.current?.showModal();
+  }, [ready]);
   const input = useRef<HTMLInputElement>(null);
   const current = useRef<AbortController | null>(null);
   const link = mediaLink(url);
@@ -31,7 +41,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
   function reset() {
     fail("");
     offer(false);
-    done("");
+    setReady(null);
+    setCopied(false);
   }
   useEffect(() => {
     if (location.origin === "http://127.0.0.1:3200") {
@@ -62,7 +73,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
       const response = await fetch("/api/youtube-mp4", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: link.url, mode }),
+        body: JSON.stringify({ url: link.url, mode, delivery: "link" }),
         signal: controller.signal,
       });
       if (!response.ok) {
@@ -77,24 +88,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
             : "The server could not finish this download. Try a shorter video.",
         );
       }
-      const blob = await response.blob();
-      if (
-        !blob.size ||
-        !blob.type.startsWith(audio ? "audio/mpeg" : "video/mp4")
-      )
-        throw Error("No media received. Try another public link.");
-      const a = document.createElement("a");
-      a.download = link.id + (audio ? ".mp3" : ".mp4");
-      a.href = URL.createObjectURL(blob);
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      done(
-        "Sent to your browser · " +
-          a.download +
-          " · " +
-          (blob.size / 1048576).toFixed(1) +
-          " MiB",
-      );
+      const result = await response.json();
+      if (!/^\/api\/download\?request=[a-f0-9]{48}$/.test(result.path))
+        throw Error("Invalid download link.");
+      setReady(result);
     } catch (err) {
       fail(
         controller.signal.aborted
@@ -240,11 +237,82 @@ export function DownloadPanel({ lang }: { lang: string }) {
           )}
         </div>
       )}
-      {success && (
-        <div className="deckstatus" role="status">
-          <Check size={16} />
-          {success}
-        </div>
+      {ready && link && (
+        <>
+          <button
+            type="button"
+            className="reopen"
+            onClick={() => dialog.current?.showModal()}
+          >
+            View download link
+          </button>
+          <dialog
+            className="readyClip"
+            ref={dialog}
+            aria-labelledby="readyTitle"
+          >
+            <button
+              type="button"
+              className="closeClip"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={20} />
+            </button>
+            <span className="doneClip">
+              <Check size={24} />
+            </span>
+            <h2 id="readyTitle">
+              {audio ? "Your audio is ready" : "Your video is ready"}
+            </h2>
+            <div className="clipDetails">
+              {link.site === "YouTube" && (
+                <img
+                  alt=""
+                  src={"https://i.ytimg.com/vi/" + link.id + "/hqdefault.jpg"}
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <div>
+                <strong>{ready.name}</strong>
+                <p>
+                  {link.site} / {(ready.size / 1048576).toFixed(1)} MiB
+                </p>
+              </div>
+            </div>
+            <a className="saveclip" href={ready.path} download={ready.name}>
+              <ArrowDownToLine size={20} />
+              Download Now
+            </a>
+            <button
+              type="button"
+              className="copyClip"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    new URL(ready.path, location.origin).href,
+                  );
+                  setCopied(true);
+                } catch {
+                  window.prompt(
+                    "Copy download link",
+                    new URL(ready.path, location.origin).href,
+                  );
+                }
+              }}
+            >
+              {copied ? <Check size={17} /> : <Link2 size={17} />}
+              {copied ? "Link copied" : "Copy link"}
+            </button>
+            <p>
+              {location.hostname === "127.0.0.1" ||
+              location.hostname === "localhost"
+                ? "This link works on this computer only."
+                : "Anyone with the link can download this file."}{" "}
+              Expires at {new Date(ready.expires).toLocaleTimeString()}.
+            </p>
+          </dialog>
+        </>
       )}
       <div className="decknote">
         <ShieldCheck size={15} />
