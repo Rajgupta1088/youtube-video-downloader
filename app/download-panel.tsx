@@ -142,8 +142,25 @@ export function DownloadPanel({ lang }: { lang: string }) {
     return () => current.current?.abort();
   }, []);
   const source = link?.url;
-  const [desktopSource, setDesktopSource] = useState("");
-  const local = !!source && desktopSource === source;
+  const [hosted, setHosted] = useState(false);
+  const [local, setLocal] = useState(false);
+  useEffect(() => {
+    if (location.origin !== host) return;
+    setHosted(true);
+    try {
+      setLocal(localStorage.getItem("clipnest.processor") === "desktop");
+    } catch { /* Storage may be disabled. */ }
+  }, []);
+  function changeProcessor(desktopEnabled: boolean) {
+    reset();
+    setFiles({});
+    setInfo(null);
+    setChecking(!!source);
+    setLocal(desktopEnabled);
+    try {
+      localStorage.setItem("clipnest.processor", desktopEnabled ? "desktop" : "online");
+    } catch { /* Keep the selection for this page. */ }
+  }
   useEffect(() => {
     setInfo(null);
     setChecking(!!source);
@@ -166,6 +183,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
         if (ctrl.signal.aborted) return;
         setInfo(data);
         if (!data.rows.length && !data.listed.length) {
+          if (!local && location.origin === host && data.notice) {
+            fail("YouTube blocked the online server. Select Use this computer and allow local network access to load formats from Clipnest on this PC.");
+            offer(true);
+            return;
+          }
           fail(data.notice || "No compatible media formats were found.");
           offer(location.protocol === "https:");
         }
@@ -339,10 +361,18 @@ export function DownloadPanel({ lang }: { lang: string }) {
           )}
         </button>
       </div>
+      {hosted && (
+        <label style={{display:"flex", alignItems:"center", gap:10, marginTop:16, flexWrap:"wrap"}}>
+          <input type="checkbox" checked={local} disabled={busy}
+            onChange={(e) => changeProcessor(e.target.checked)} />
+          <strong>Use this computer</strong>
+          <small>{local ? "Clipnest on this PC · Saved in this browser" : "Requires Clipnest running on this PC"}</small>
+        </label>
+      )}
       {checking ? (
         <div className="scanline" role="status">
           <LoaderCircle className="animate-spin" size={19} />
-          Checking video and available formats...
+          {local ? "Checking formats on this computer..." : "Checking video and available formats..."}
         </div>
       ) : null}
       {info && link && (
@@ -482,11 +512,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
       )}
       {local && <div className="deckstatus">
         Downloads and links work only on this computer.{" "}
-        <button type="button" disabled={busy} onClick={() => setDesktopSource("")}>Retry online</button>
+        <button type="button" disabled={busy} onClick={() => changeProcessor(false)}>Retry online</button>
       </div>}
       <div className="deckmeta">
         <span>MP4 / MP3</span>
-        <span>30 min max / 128 MiB</span>
+        <span>60 min max / 128 MiB</span>
       </div>
       {busy && (
         <div role="status" className="deckstatus">
@@ -503,7 +533,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
             <div className="handoff">
               {!local && location.origin === host && (
                 <button type="button" className="reopen" disabled={busy}
-                  onClick={() => setDesktopSource(link.url)}>
+                  onClick={() => changeProcessor(true)}>
                   Use this computer
                 </button>
               )}

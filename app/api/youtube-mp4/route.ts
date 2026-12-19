@@ -55,7 +55,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 13 },
+    { version: 14 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -260,7 +260,7 @@ async function processMedia(req: Request) {
       "--extractor-retries",
       "1",
       "--match-filter",
-      "!is_live & duration <=? 1800",
+      "!is_live & duration <=? 3600",
       "--max-filesize",
       "128M",
       "--js-runtimes",
@@ -275,7 +275,7 @@ async function processMedia(req: Request) {
       );
       const info = describeMedia(JSON.parse(stdout), merge);
       if (!info)
-        return new Response("Choose a recorded video under 30 minutes.", {
+        return new Response("Choose a recorded video up to 60 minutes.", {
           status: 422,
         });
       if (cache.size >= 80) cache.delete(cache.keys().next().value!);
@@ -314,7 +314,7 @@ async function processMedia(req: Request) {
     const size = (await stat(file).catch(() => null))?.size;
     if (!size)
       return new Response(
-        "No file was produced. Choose a recorded video under 30 minutes and 128 MiB.",
+        "No file was produced. Choose a recorded video up to 60 minutes and 128 MiB.",
         { status: 422 },
       );
     if (size > 128 * 1024 * 1024)
@@ -454,7 +454,7 @@ async function processMedia(req: Request) {
         status: 503,
       });
     return new Response(
-      "Try a public recorded video under 30 minutes and 128 MiB. The source may restrict access.",
+      "Try a public recorded video up to 60 minutes and 128 MiB. The source may restrict access.",
       { status: 422 },
     );
   } finally {

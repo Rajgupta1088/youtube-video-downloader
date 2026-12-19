@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { describeMedia, isVariant } from "../lib/describe-media.mjs";
 import { formatArgs } from "../lib/media-link.mjs";
+test("recordings up to one hour are supported", () => {
+  for (const duration of [2049, 3600])
+    assert.equal(describeMedia({ duration }, true).duration, duration);
+  assert.equal(describeMedia({ duration: 3601 }, true), null);
+});
 const basic = {
   url: "https://media.invalid/private",
   protocol: "https",
