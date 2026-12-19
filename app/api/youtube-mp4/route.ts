@@ -1,12 +1,19 @@
 import { installTools } from "../../../scripts/install-downloader.mjs";
 import { validOrigin } from "../../../lib/origin";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import type { ExecFileOptions } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
-const run = promisify(execFile);
+function run(binary: string, args: string[], options: ExecFileOptions) {
+  return new Promise<void>((resolve, reject) => {
+    execFile(binary, args, {...options, encoding: "utf8"}, (error, _stdout, stderr) => {
+      if (error) reject(Object.assign(error, {stderr}));
+      else resolve();
+    });
+  });
+}
 let toolCache: Promise<string> | undefined;
 async function prepareTools() {
   const path = resolve("download-tools");
@@ -32,7 +39,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 6 },
+    { version: 7 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
