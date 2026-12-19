@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { nodeFormats, providerFailure } from "../lib/node-youtube.mjs";
+import { nodeFormats, providerFailure, playerSummary } from "../lib/node-youtube.mjs";
+test("player diagnostics count formats without leaking upstream fields", () => {
+  assert.deepEqual(playerSummary({
+    playabilityStatus: {status:"LOGIN_REQUIRED", reason:"private"},
+    streamingData: {formats:[{url:"private"}], adaptiveFormats:[{},{}]},
+  }), {playabilityStatus:"LOGIN_REQUIRED", streamingData:true, formats:1, adaptiveFormats:2});
+  assert.deepEqual(playerSummary({playabilityStatus:{status:"unexpected detail"}}),
+    {playabilityStatus:"UNKNOWN", streamingData:false, formats:0, adaptiveFormats:0});
+});
 test("provider errors expose only known codes", () => {
   for (const code of ["BOT_CHECK", "RATE_LIMITED", "EACCES"])
     assert.equal(providerFailure({ code }), code);

@@ -56,7 +56,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 16 },
+    { version: 17 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -137,8 +137,10 @@ async function processMedia(req: Request) {
   const id = link.id;
   const listed =
     inspect && link.site === "YouTube" ? await listedExports(id) : [];
+  const diagnostics: object[] | undefined =
+    inspect && link.site === "YouTube" && payload.diagnostics === true ? [] : undefined;
   const cached = cache.get(link.url);
-  if (inspect && cached && cached.until > Date.now())
+  if (inspect && !diagnostics && cached && cached.until > Date.now())
     return Response.json({ ...cached.info, listed }, { headers: noStore });
   if (inspect && listed.length)
     return Response.json(
@@ -271,7 +273,7 @@ async function processMedia(req: Request) {
     ];
     const node = link.site === "YouTube" && (inspect || mode !== "mp3")
       ? await nodeYoutube({
-          id, mode, inspect, merge, dir, signal: req.signal, failures,
+          id, mode, inspect, merge, dir, signal: req.signal, failures, diagnostics,
           mux: () => run(ffmpeg, [
             "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
             "-i", "video.mp4", "-protocol_whitelist", "file", "-i", "audio.m4a",
@@ -293,7 +295,7 @@ async function processMedia(req: Request) {
       if (cache.size >= 80) cache.delete(cache.keys().next().value!);
       const details = { ...info, engine };
       cache.set(link.url, { info: details, until: Date.now() + 120000 });
-      return Response.json({ ...details, listed }, { headers: noStore });
+      return Response.json({ ...details, listed, diagnostics }, { headers: noStore });
     }
     if (!node) await run(
       binary,
@@ -380,6 +382,7 @@ async function processMedia(req: Request) {
           listed,
           rows: [],
           failures,
+          diagnostics,
           notice: limited ? "YouTube is rate limiting this server. Try again later."
             : restricted || failures.distube === "BOT_CHECK"
             ? "YouTube requested verification from this server."
