@@ -1174,3 +1174,26 @@ footer aside {
 .reopen {
   color: #c9ffa8;
 }
+.shareBox {
+  margin: 15px 0 0;
+  text-align: start;
+  font-size: 13px;
+  color: var(--ink);
+}
+.shareBox input {
+  margin-inline-end: 6px;
+  accent-color: var(--accent);
+}
+.shareBox button:disabled {
+  cursor: not-allowed;
+}
+.shareUrl {
+  margin-top: 16px;
+  padding: 10px 12px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--soft);
+  font-size: 13px;
+}

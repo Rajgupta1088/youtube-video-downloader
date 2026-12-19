@@ -1,39 +1,63 @@
 import { serve, publish } from "../../../lib/downloads";
-import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { host, publicKey } from "../../../lib/share-config";
+import { createHash, verify } from "node:crypto";
+import { mkdtemp, rm, open } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 export const GET = serve;
 export const HEAD = serve;
 
-// Short-lived authorization for a single owner-approved export. No general uploads.
-const cutoff = 1797674271777;
-const digest = (data: string | Uint8Array) =>
-  createHash("sha256").update(data).digest("hex");
-let received = false;
+const used = new Set<string>();
 export async function POST(req: Request) {
+  const proof = req.headers.get("x-clip-proof") || "";
+  const signature = req.headers.get("x-clip-signature") || "";
+  const [stamp, name, length, digest, nonce] = proof.split(":");
   if (
-    received ||
-    Date.now() > cutoff ||
-    digest(req.headers.get("x-transfer") || "") !==
-      "92d8b62b23e6fa96dee28b81bc98aabf4b4ca4207908bb9926eb17a270e47796"
+    req.headers.get("host") !== new URL(host).host ||
+    !/^\d{13}:[\w-]{1,60}\.(mp4|mp3):\d{1,9}:[a-f0-9]{64}:[a-f0-9]{32}$/.test(
+      proof,
+    ) ||
+    !/^[\w-]{86}$/.test(signature) ||
+    Math.abs(Date.now() - Number(stamp)) > 120000 ||
+    used.has(nonce) ||
+    !verify(
+      null,
+      Buffer.from(proof),
+      publicKey,
+      Buffer.from(signature, "base64url"),
+    )
   )
     return new Response(null, { status: 403 });
-  if (req.headers.get("content-length") !== "30082646")
-    return new Response(null, { status: 413 });
-  const bytes = new Uint8Array(await req.arrayBuffer());
   if (
-    digest(bytes) !==
-    "ddebffc7c16929a08573e22b7e6c74f5f80e56c6209c33405dacdf6ecdb7bc1b"
+    !req.body ||
+    req.headers.get("content-length") !== length ||
+    Number(length) > 128 * 1024 * 1024
   )
-    return new Response(null, { status: 400 });
-  const dir = await mkdtemp(join(tmpdir(), "owner-export-"));
+    return new Response(null, { status: 413 });
+  used.add(nonce);
+  setTimeout(() => used.delete(nonce), 245000).unref();
+  const dir = await mkdtemp(join(tmpdir(), "clip-upload-"));
   try {
-    const file = join(dir, "clip.mp4");
-    await writeFile(file, bytes);
-    const result = await publish(file, "LC2yoSCQpZI.mp4");
-    if (result.ok) received = true;
-    return result;
+    const file = join(dir, "upload");
+    const hash = createHash("sha256");
+    const reader = req.body.getReader();
+    const out = await open(file, "wx", 0o600);
+    let size = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > Number(length)) return new Response(null, { status: 413 });
+        hash.update(value);
+        await out.writeFile(value);
+      }
+    } finally {
+      await out.close();
+    }
+    if (size !== Number(length) || hash.digest("hex") !== digest)
+      return new Response(null, { status: 400 });
+    return await publish(file, name);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

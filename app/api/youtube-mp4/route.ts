@@ -53,7 +53,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 10 },
+    { version: 11 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

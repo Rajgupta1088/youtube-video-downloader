@@ -27,6 +27,35 @@ export function DownloadPanel({ lang }: { lang: string }) {
     size: number;
     expires: number;
   } | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [transferError, setTransferError] = useState("");
+  const [confirmed, confirmShare] = useState(false);
+  const localOnly =
+    !!ready &&
+    ready.path.startsWith("/") &&
+    typeof window !== "undefined" &&
+    location.origin === "http://127.0.0.1:3200";
+  async function share() {
+    if (!ready || !localOnly || !confirmed || sharing) return;
+    setSharing(true);
+    setTransferError("");
+    try {
+      const response = await fetch("/api/share", {
+        method: "POST",
+        headers: { "x-share-confirmed": "yes" },
+        body: ready.path.split("request=")[1],
+      });
+      if (!response.ok)
+        throw Error((await response.text()).slice(0, 140) || "Sharing failed.");
+      const shared = await response.json();
+      setReady(shared);
+      setCopied(false);
+    } catch (e) {
+      setTransferError(e instanceof Error ? e.message : "Upload failed.");
+    } finally {
+      setSharing(false);
+    }
+  }
   const [copied, setCopied] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -42,6 +71,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
     fail("");
     offer(false);
     setReady(null);
+    confirmShare(false);
+    setTransferError("");
     setCopied(false);
   }
   useEffect(() => {
@@ -250,11 +281,15 @@ export function DownloadPanel({ lang }: { lang: string }) {
             className="readyClip"
             ref={dialog}
             aria-labelledby="readyTitle"
+            onCancel={(e) => {
+              if (sharing) e.preventDefault();
+            }}
           >
             <button
               type="button"
               className="closeClip"
               aria-label="Close"
+              disabled={sharing}
               onClick={() => dialog.current?.close()}
             >
               <X size={20} />
@@ -284,30 +319,72 @@ export function DownloadPanel({ lang }: { lang: string }) {
               <ArrowDownToLine size={20} />
               Download Now
             </a>
-            <button
-              type="button"
-              className="copyClip"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(
-                    new URL(ready.path, location.origin).href,
-                  );
-                  setCopied(true);
-                } catch {
-                  window.prompt(
-                    "Copy download link",
-                    new URL(ready.path, location.origin).href,
-                  );
-                }
-              }}
-            >
-              {copied ? <Check size={17} /> : <Link2 size={17} />}
-              {copied ? "Link copied" : "Copy link"}
-            </button>
+            {localOnly ? (
+              <section className="shareBox">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    disabled={sharing}
+                    onChange={(e) => confirmShare(e.target.checked)}
+                  />{" "}
+                  I have permission to upload this file to Clipnest and share it
+                  for one hour. Anyone with the link can download it.
+                </label>
+                <button
+                  type="button"
+                  className="copyClip"
+                  disabled={!confirmed || sharing}
+                  onClick={share}
+                >
+                  {sharing ? (
+                    <>
+                      <LoaderCircle size={17} className="animate-spin" />
+                      Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <Link2 size={17} />
+                      Create share link
+                    </>
+                  )}
+                </button>
+                {transferError && <p role="alert">{transferError}</p>}
+              </section>
+            ) : (
+              <>
+                <input
+                  readOnly
+                  className="shareUrl"
+                  aria-label="Download link"
+                  onFocus={(e) => e.target.select()}
+                  value={new URL(ready.path, location.origin).href}
+                />
+                <button
+                  type="button"
+                  className="copyClip"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(
+                        new URL(ready.path, location.origin).href,
+                      );
+                      setCopied(true);
+                    } catch {
+                      window.prompt(
+                        "Copy download link",
+                        new URL(ready.path, location.origin).href,
+                      );
+                    }
+                  }}
+                >
+                  {copied ? <Check size={17} /> : <Link2 size={17} />}
+                  {copied ? "Link copied" : "Copy link"}
+                </button>
+              </>
+            )}
             <p>
-              {location.hostname === "127.0.0.1" ||
-              location.hostname === "localhost"
-                ? "This link works on this computer only."
+              {localOnly
+                ? "Your file is currently local."
                 : "Anyone with the link can download this file."}{" "}
               Expires at {new Date(ready.expires).toLocaleTimeString()}.
             </p>
