@@ -254,4 +254,4 @@ export const legal: Record<string, string[]> = {
     "The HttpOnly clip cookie connects your browser to its jobs for one day. Admin access expires after 30 minutes. Theme preferences are saved in local storage.",
   ],
 };
-export const base = process.env.SITE_URL || "http://127.0.0.1:3200";
+export const base = process.env.SITE_URL || "https://aligned-red-reindeer-05.hostingersite.com";

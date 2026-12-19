@@ -1,23 +1,117 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+
+const run = promisify(execFile);
+let active = false;
+let nextStart = 0;
 export async function POST(req: Request) {
-  const host = req.headers.get("host");
-  if (!host || !/^(localhost|127[.]0[.]0[.]1):3200$/.test(host) ||
-      req.headers.get("origin") !== "http://" + host)
-    return new Response("Use the local downloader on port 3200.", {status:403});
+  const origin = req.headers.get("origin");
+  const site =
+    process.env.SITE_URL || "https://aligned-red-reindeer-05.hostingersite.com";
+  if (
+    !origin ||
+    origin !== site ||
+    new URL(origin).host !== req.headers.get("host")
+  )
+    return new Response("Invalid origin", { status: 403 });
+  if (Number(req.headers.get("content-length")) !== 11)
+    return new Response("Invalid video ID", { status: 400 });
   const id = await req.text();
   if (!/^[a-zA-Z0-9_-]{11}$/.test(id))
-    return new Response("Invalid YouTube video ID.", {status:400});
-  try {
-    const result = await fetch("http://127.0.0.1:8787/save", {
-      method:"POST", headers:{"X-Clip":"1"},
-      body:new URLSearchParams({url:"https://www.youtube.com/watch?v="+id, mode:"720"}),
-      signal:req.signal
+    return new Response("Invalid video ID", { status: 400 });
+  if (active || Date.now() < nextStart)
+    return new Response("Downloader busy. Try again in a few seconds.", {
+      status: 429,
     });
-    if (!result.ok) return new Response("Cannot download this video. Check that it is public and available.", {status:422});
-    return new Response(result.body, {headers:{
-      "Content-Type":"video/mp4", "Cache-Control":"no-store",
-      "Content-Disposition":'attachment; filename="'+id+'.mp4"'
-    }});
-  } catch {
-    return new Response("Downloader offline. Restart scripts/local.ps1.", {status:503});
+  active = true;
+  nextStart = Date.now() + 5000;
+  let dir;
+  try {
+    dir = await mkdtemp(join(tmpdir(), "clip-"));
+    const windows = process.platform === "win32";
+    const binary = resolve(
+      windows ? ".venv/Scripts/yt-dlp.exe" : ".tools/yt-dlp",
+    );
+    const ffmpeg = resolve(windows ? ".tools/ffmpeg.exe" : ".tools/ffmpeg");
+    await run(
+      binary,
+      [
+        "--ignore-config",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--quiet",
+        "--no-progress",
+        "--socket-timeout",
+        "12",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
+        "--match-filter",
+        "!is_live & duration <= 1800",
+        "--max-filesize",
+        "32M",
+        "--js-runtimes",
+        "node:" + process.execPath,
+        "--ffmpeg-location",
+        ffmpeg,
+        "-f",
+        "bv[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        "clip.%(ext)s",
+        "https://www.youtube.com/watch?v=" + id,
+      ],
+      {
+        cwd: dir,
+        timeout: 90000,
+        signal: req.signal,
+        windowsHide: true,
+        env: windows
+          ? process.env
+          : {
+              NODE_ENV: process.env.NODE_ENV,
+              PATH: process.env.PATH,
+              HOME: dir,
+              TMPDIR: dir,
+              LANG: "C.UTF-8",
+            },
+      },
+    );
+    const file = join(dir, "clip.mp4");
+    const size = (await stat(file)).size;
+    if (!size || size > 32 * 1024 * 1024)
+      return new Response("Choose a video under 32 MiB.", { status: 413 });
+    const data = await readFile(file);
+    return new Response(new Uint8Array(data), {
+      headers: {
+        "Content-Type": "video/mp4",
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": 'attachment; filename="' + id + '.mp4"',
+      },
+    });
+  } catch (err: any) {
+    console.error("Download failed", err.code, err.killed);
+    if (
+      err.code === "EACCES" ||
+      (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))
+    )
+      return new Response("Download tool unavailable on this server.", {
+        status: 503,
+      });
+    return new Response(
+      "Try a public recorded video under 30 minutes and 32 MiB. The source may restrict access.",
+      { status: 422 },
+    );
+  } finally {
+    active = false;
+    if (dir)
+      await rm(dir, { recursive: true, force: true }).catch(() =>
+        console.error("Temporary file cleanup failed"),
+      );
   }
 }

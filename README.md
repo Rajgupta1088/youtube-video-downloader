@@ -1,6 +1,6 @@
 # Clipnest
 
-Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. Social services listed on /en/platforms are recognized only. The project does not request social passwords, cookies or browser sessions.
+Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. The YouTube MP4 endpoint handles authorized public recordings separately from the upload queue. The project does not request social passwords, cookies or browser sessions.
 
 ## Try the existing Windows workspace
 
@@ -32,3 +32,9 @@ See [deployment](docs/deployment.md), [API](docs/api.md) and [testing](docs/test
 - Twelve locales offer translated tool names, key form controls, basic instructions and metadata. Secondary help, errors, account controls, legal and operations copy still include English. Localized tool pages stay out of the sitemap and use noindex pending review. English tool pages have dedicated answers, canonical tags, structured data and internal links. Redirect or remove language variants from public indexing where a complete translation is required.
 - Analytics show distinct session cookies and served file responses over 30 days. The dashboard groups currently retained jobs. Bytes served do not prove completion on the device. Preview and ZIP traffic are excluded. Deleting a running job suppresses delivery and purges objects. In-flight encoding can continue until completion or timeout.
 - This is a local test installation. External deployment, third-party storage, production traffic, full legal localization and Core Web Vitals are not certified.
+
+## Managed Node.js deployment
+
+For the YouTube-only configuration select Next.js, Node 24, repository root, npm ci (including optional dependencies), npm run build and npm start. Set SITE_URL to the exact HTTPS origin. Leave REDIS_URL and DATABASE_URL unset. Saved jobs, uploads, conversion tools and dashboard operations require the full stack described above.
+
+The Linux x64 build downloads a checksum-verified yt-dlp executable and copies FFmpeg into .tools. The runtime must preserve this directory, allow child processes and have executable temporary storage. The MP4 route runs on demand and accepts a single video ID. It limits downloads to one at a time per process, 720p, 30 minutes, 32 MiB final output and 90 seconds processing. Apply ingress rate limits before opening to public traffic. Host or source restrictions can still block downloads.

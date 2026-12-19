@@ -14,7 +14,7 @@ import JSZip from "jszip";
 
 const fail = (error: string, status = 400) =>
   NextResponse.json({ error }, { status });
-const site = process.env.SITE_URL!;
+const site = process.env.SITE_URL || "https://aligned-red-reindeer-05.hostingersite.com";
 const cookie = {
   httpOnly: true,
   sameSite: "strict" as const,
@@ -45,6 +45,11 @@ async function handle(req: NextRequest) {
     (req.headers.get("origin") !== site || req.headers.get("x-clip") !== "1")
   )
     return fail("Invalid origin", 403);
+  if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
+    if (action === "session") return json({ hosts: [], hidden: [] });
+    if (action === "youtube") return json({ files: [] });
+    return fail("This installation supports YouTube MP4 downloads only.", 503);
+  }
   const { db, queue, redis } = services();
   const session = req.cookies.get("clip")?.value || "";
   const identity = hash(session);

@@ -340,7 +340,7 @@ export function Studio({
               </button>
               {watch ? (
                 <button className="primary" type="submit" disabled={busy}>
-                  {busy ? "Downloading?" : "Download MP4"}
+                  {busy ? "Downloading..." : "Download MP4"}
                 </button>
               ) : (
                 <button className="primary" disabled={busy || restricted}>

@@ -1,4 +1,7 @@
 export default {
+  outputFileTracingIncludes: {
+    "/api/youtube-mp4": ["./.tools/yt-dlp", "./.tools/ffmpeg"],
+  },
   serverExternalPackages: [
     "bullmq",
     "ioredis",
