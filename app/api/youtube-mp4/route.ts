@@ -10,6 +10,7 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { installTools } from "../../../scripts/install-downloader.mjs";
 import { validOrigin } from "../../../lib/origin";
+import { host } from "../../../lib/share-config";
 import { execFile } from "node:child_process";
 import type { ExecFileOptions } from "node:child_process";
 import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
@@ -54,7 +55,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 12 },
+    { version: 13 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -85,8 +86,32 @@ async function youtubePreview(url: string) {
 let inspecting = false;
 let active = false;
 let nextStart = 0;
+function paired(req: Request) {
+  return req.headers.get("host") === "127.0.0.1:3200" &&
+    req.headers.get("origin") === host;
+}
+const cors = {
+  "Access-Control-Allow-Origin": host,
+  "Access-Control-Allow-Methods": "POST",
+  "Access-Control-Allow-Headers": "Content-Type, X-Clipnest-Local",
+  "Access-Control-Allow-Private-Network": "true",
+  Vary: "Origin",
+};
+export function OPTIONS(req: Request) {
+  return paired(req)
+    ? new Response(null, { status: 204, headers: cors })
+    : new Response(null, { status: 403 });
+}
 export async function POST(req: Request) {
+  if (paired(req) && req.headers.get("x-clipnest-local") === "1") {
+    const result = await processMedia(req);
+    for (const [key, value] of Object.entries(cors)) result.headers.set(key, value);
+    return result;
+  }
   if (!validOrigin(req)) return new Response("Invalid origin", { status: 403 });
+  return processMedia(req);
+}
+async function processMedia(req: Request) {
   const length = Number(req.headers.get("content-length"));
   if (!length || length > 4096)
     return new Response("Invalid request size", { status: 400 });

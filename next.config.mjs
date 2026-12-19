@@ -21,7 +21,7 @@ export default {
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
           "Content-Security-Policy":
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            "default-src 'self'; connect-src 'self' http://127.0.0.1:3200/api/youtube-mp4; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
           "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
         }).map(([key, value]) => ({ key, value })),
       },

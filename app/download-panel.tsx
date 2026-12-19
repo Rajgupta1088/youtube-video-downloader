@@ -13,6 +13,22 @@ import {
 } from "lucide-react";
 import { mediaLink, choices } from "../lib/media-link.mjs";
 import { locales } from "../lib/copy";
+import { host } from "../lib/share-config";
+
+const desktop = "http://127.0.0.1:3200";
+function requestMedia(local: boolean, body: string, signal: AbortSignal) {
+  return fetch((local ? desktop : "") + "/api/youtube-mp4", {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    headers: {
+      "Content-Type": "application/json",
+      ...(local ? { "X-Clipnest-Local": "1" } : {}),
+    },
+    body,
+    signal,
+  });
+}
 
 type Ticket = {
   path: string;
@@ -126,6 +142,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
     return () => current.current?.abort();
   }, []);
   const source = link?.url;
+  const [desktopSource, setDesktopSource] = useState("");
+  const local = !!source && desktopSource === source;
   useEffect(() => {
     setInfo(null);
     setChecking(!!source);
@@ -135,12 +153,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch("/api/youtube-mp4", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: source, action: "inspect" }),
-          signal: ctrl.signal,
-        });
+        const res = await requestMedia(local, JSON.stringify({ url: source, action: "inspect" }), ctrl.signal);
         if (!res.ok) {
           const message = await res.text();
           throw Error(
@@ -159,7 +172,9 @@ export function DownloadPanel({ lang }: { lang: string }) {
       } catch (err) {
         if (!ctrl.signal.aborted) {
           fail(
-            err instanceof Error ? err.message : "Could not inspect this link.",
+            local && err instanceof TypeError
+              ? "Start the updated Clipnest app on this computer and allow local network access, or open the local downloader below."
+              : err instanceof Error ? err.message : "Could not inspect this link.",
           );
           offer(location.protocol === "https:");
         }
@@ -171,7 +186,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [source, refresh]);
+  }, [source, refresh, local]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (checking || busy) return;
@@ -220,16 +235,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
         controller.signal.throwIfAborted();
         nextTime = Date.now() + 5400;
         try {
-          const response = await fetch("/api/youtube-mp4", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+          const response = await requestMedia(local, JSON.stringify({
               url: link.url,
               mode: selected,
               delivery: "link",
-            }),
-            signal: controller.signal,
-          });
+            }), controller.signal);
           if (!response.ok) {
             offer(
               location.protocol === "https:" &&
@@ -245,7 +255,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
           const result = await response.json();
           if (!/^\/api\/download\?request=[a-f0-9]{48}$/.test(result.path))
             throw Error("Invalid download link.");
-          const ticket = { ...result, height: height || 0 };
+          const ticket = { ...result, path: (local ? desktop : "") + result.path, height: height || 0 };
           setFiles((prev) => ({ ...prev, [selected]: ticket }));
 
           if (!all) setReady(ticket);
@@ -470,6 +480,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
           Refresh formats
         </button>
       )}
+      {local && <div className="deckstatus">
+        Downloads and links work only on this computer.{" "}
+        <button type="button" disabled={busy} onClick={() => setDesktopSource("")}>Retry online</button>
+      </div>}
       <div className="deckmeta">
         <span>MP4 / MP3</span>
         <span>30 min max / 128 MiB</span>
@@ -487,6 +501,12 @@ export function DownloadPanel({ lang }: { lang: string }) {
           {error}
           {handoff && link && (
             <div className="handoff">
+              {!local && location.origin === host && (
+                <button type="button" className="reopen" disabled={busy}
+                  onClick={() => setDesktopSource(link.url)}>
+                  Use this computer
+                </button>
+              )}
               {link.site === "YouTube" && (
                 <a
                   href="https://studio.youtube.com/"
