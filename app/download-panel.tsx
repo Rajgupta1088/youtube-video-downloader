@@ -16,17 +16,14 @@ import {
 } from "lucide-react";
 import { mediaLink, choices } from "../lib/media-link.mjs";
 import { locales } from "../lib/copy";
-import { isHosted } from "../lib/site-origins.mjs";
 
-const desktop = "http://127.0.0.1:3200";
-function requestMedia(local: boolean, body: string, signal: AbortSignal) {
-  return fetch((local ? desktop : "") + "/api/youtube-mp4", {
+function requestMedia(body: string, signal: AbortSignal) {
+  return fetch("/api/youtube-mp4", {
     method: "POST",
     credentials: "omit",
     redirect: "error",
     headers: {
       "Content-Type": "application/json",
-      ...(local ? { "X-Clipnest-Local": "1" } : {}),
     },
     body,
     signal,
@@ -73,7 +70,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const [busy, loading] = useState(false);
   const [authorized,setAuthorized]=useState(false);
   const [error, fail] = useState("");
-  const [handoff, offer] = useState(false);
   const [ready, setReady] = useState<Ticket | null>(null);
   const [files, setFiles] = useState<Record<string, Ticket>>({});
   const [info, setInfo] = useState<Info | null>(null);
@@ -142,7 +138,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const hi = lang === "hi";
   function reset() {
     fail("");
-    offer(false);
     setReady(null);
     setPublic(false);
     confirmShare(false);
@@ -168,29 +163,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
     const timer = setTimeout(() => setRetry(retry - 1), 1000);
     return () => clearTimeout(timer);
   }, [retry]);
-  const [hosted, setHosted] = useState(false);
-  const [local, setLocal] = useState(false);
-  const explicitOnline = useRef(false);
-  useEffect(() => {
-    if (!isHosted(location.origin)) return;
-    setHosted(true);
-    try {
-      const saved = localStorage.getItem("clipnest.processor");
-      explicitOnline.current = saved === "online";
-      setLocal(saved === "desktop");
-    } catch { /* Storage may be disabled. */ }
-  }, []);
-  function changeProcessor(desktopEnabled: boolean) {
-    explicitOnline.current = !desktopEnabled;
-    reset();
-    setFiles({});
-    setInfo(null);
-    setChecking(!!source);
-    setLocal(desktopEnabled);
-    try {
-      localStorage.setItem("clipnest.processor", desktopEnabled ? "desktop" : "online");
-    } catch { /* Keep the selection for this page. */ }
-  }
   useEffect(() => {
     setInfo(null);
     setAuthorized(false);
@@ -203,34 +175,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
     const timer = setTimeout(async () => {
       try {
         const body = JSON.stringify({ url: source, action: "inspect" });
-        if (!local && !explicitOnline.current && isHosted(location.origin) &&
-            mediaLink(source)?.site === "YouTube" && navigator.permissions) {
-          const access = await navigator.permissions.query({
-            name: "local-network-access" as PermissionName,
-          }).catch(() => null);
-          if (ctrl.signal.aborted) return;
-          if (access?.state === "granted") {
-            // Probe the paired app without sending a video or starting an inspection.
-            const probe = await fetch(desktop + "/api/youtube-mp4?health=1", {
-              method: "POST", credentials: "omit", redirect: "error",
-              headers: { "X-Clipnest-Local": "1", "Content-Type": "application/json" },
-              body: "{}", signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(2000)]),
-            }).catch(() => null);
-            if (ctrl.signal.aborted) return;
-            // Older paired installations return a CORS-enabled validation error.
-            if (probe?.status === 204 || (probe?.status === 400 &&
-                (await probe.text()) === "Use a supported public video link and format.")) {
-              setLocal(true);
-              return;
-            }
-          }
-        }
-        const res = await requestMedia(local, body, ctrl.signal);
+        const res = await requestMedia(body, ctrl.signal);
         if (ctrl.signal.aborted) return;
         setRetry(Number(res.headers.get("Retry-After")) || 0);
         if (!res.ok) {
-          if (!local && isHosted(location.origin) && [429, 503, 504].includes(res.status))
-            offer(true);
           const message = await res.text();
           throw Error(
             message.includes("<")
@@ -239,26 +187,15 @@ export function DownloadPanel({ lang }: { lang: string }) {
           );
         }
         const data: Info = await res.json();
-        data.background=!local&&res.headers.get("X-Background-Jobs")==="1";
+        data.background=res.headers.get("X-Background-Jobs")==="1";
         if (ctrl.signal.aborted) return;
         setInfo(data);
         if (!data.rows.length && !data.listed.length) {
-          if (!local && isHosted(location.origin) && data.notice) {
-            fail(data.notice + " If Clipnest is running on this PC, select Use this computer.");
-            offer(true);
-            return;
-          }
           fail(data.notice || "No compatible media formats were found.");
-          offer(location.protocol === "https:");
         }
       } catch (err) {
         if (!ctrl.signal.aborted) {
-          fail(
-            local && err instanceof TypeError
-              ? "Start the updated Clipnest app on this computer and allow local network access, or open the local downloader below."
-              : err instanceof Error ? err.message : "Could not inspect this link.",
-          );
-          offer(location.protocol === "https:");
+          fail(err instanceof Error ? err.message : "Could not inspect this link.");
         }
       } finally {
         if (!ctrl.signal.aborted) setChecking(false);
@@ -268,7 +205,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [source, refresh, local]);
+  }, [source, refresh]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (checking || busy || retry) return;
@@ -327,7 +264,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
         controller.signal.throwIfAborted();
         nextTime = Date.now() + 5400;
         try {
-          const response = info?.background ? await backgroundLink(link.url,selected,controller.signal,setProgress) : await requestMedia(local, JSON.stringify({
+          const response = info?.background ? await backgroundLink(link.url,selected,controller.signal,setProgress) : await requestMedia(JSON.stringify({
               url: link.url,
               mode: selected,
               delivery: "link",
@@ -337,10 +274,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
               await response.body?.cancel();
               continue;
             }
-            offer(
-              location.protocol === "https:" &&
-                [422, 503, 504].includes(response.status),
-            );
             const message = await response.text();
             throw Error(
               message.length < 250 && !message.includes("<")
@@ -352,7 +285,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
           if (!validDownloadPath(result.path) && !(info?.background && typeof result.path==="string" &&
             /^\/api\/download\?job=[a-f0-9-]{36}&request=[a-f0-9]{48}&expire_ts=\d{10}&title=clipnest\.(mp4|mp3)&sign=[a-f0-9]{64}$/.test(result.path)))
             throw Error("Invalid download link.");
-          const ticket = { ...result, path: (local ? desktop : "") + result.path, height: height || 0 };
+          const ticket = { ...result, height: height || 0 };
           setFiles((prev) => ({ ...prev, [selected]: ticket }));
 
           if (!all) {
@@ -439,18 +372,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
           )}
         </button>
       </div>
-      {hosted && (
-        <label style={{display:"flex", alignItems:"center", gap:10, marginTop:16, flexWrap:"wrap"}}>
-          <input type="checkbox" checked={local} disabled={busy}
-            onChange={(e) => changeProcessor(e.target.checked)} />
-          <strong>Use this computer</strong>
-          <small>{local ? "Processing on this PC" : "Requires Clipnest running on this PC"}</small>
-        </label>
-      )}
       {checking ? (
         <div className="scanline" role="status">
           <LoaderCircle className="animate-spin" size={19} />
-          {local ? "Checking formats on this computer..." : "Checking video and available formats..."}
+          Checking video and available formats...
         </div>
       ) : null}
       {info && link && (
@@ -603,10 +528,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
           {retry ? "Retry in " + retry + "s" : "Refresh formats"}
         </button>
       )}
-      {local && <div className="deckstatus">
-        Downloads and links work only on this computer.{" "}
-        <button type="button" disabled={busy} onClick={() => changeProcessor(false)}>Retry online</button>
-      </div>}
       <div className="deckmeta">
         <span>MP4 / MP3</span>
         <span>60 min max / 128 MiB</span>
@@ -622,15 +543,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
       {error && (
         <div className="deckstatus" role="alert">
           {error}
-          {handoff && link && (
+          {link?.site === "YouTube" && (
             <div className="handoff">
-              {!local && isHosted(location.origin) && (
-                <button type="button" className="reopen" disabled={busy}
-                  onClick={() => changeProcessor(true)}>
-                  Use this computer
-                </button>
-              )}
-              {link.site === "YouTube" && (
                 <a
                   href="https://studio.youtube.com/"
                   target="_blank"
@@ -639,18 +553,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
                   Export your uploads in YouTube Studio{" "}
                   <ExternalLink size={14} />
                 </a>
-              )}
-              <a
-                href={
-                  "http://127.0.0.1:3200/en#" +
-                  new URLSearchParams({ url: link.url, mode })
-                }
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open local downloader <ExternalLink size={14} />
-              </a>
-              <small>Requires Clipnest running on this computer.</small>
             </div>
           )}
         </div>

@@ -544,11 +544,6 @@ export function Studio({
           {restricted && watch && error && failedVideo === video && (
             <section className="notice" role="alert">
               <p>{error}</p>
-              <p>Already running Clipnest on this computer? Open the link locally, review it and click Download MP4.</p>
-              <a className="primary" target="_blank" rel="noopener noreferrer"
-                 href={"http://127.0.0.1:3200/en#video=" + video}>
-                Open local downloader
-              </a>
               <p>For your own uploads, you can also download from <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer"><u>YouTube Studio</u></a>.</p>
             </section>
           )}
