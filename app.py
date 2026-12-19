@@ -31,7 +31,7 @@ def media(action):
             raise ValueError()
     except ValueError:
         return 'Enter an HTTPS video link from a supported site.', 400
-    opts = dict(noplaylist=True, playlistend=1, quiet=True, socket_timeout=18,
+    opts = dict(noplaylist=True, playlistend=1, quiet=True, noprogress=True, socket_timeout=18,
                 retries=2, js_runtimes={'node':{}}, ffmpeg_location=str(ff),
                 outtmpl='clip.%(ext)s', ignoreconfig=True)
     tmp = TemporaryDirectory()
@@ -66,3 +66,4 @@ def media(action):
 
 if __name__=='__main__':
     serve(app,host='127.0.0.1',port=8787,threads=6)
+

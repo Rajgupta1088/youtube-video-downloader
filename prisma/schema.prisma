@@ -1,0 +1,171 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String         @id @default(uuid())
+  created       DateTime       @default(now())
+  email         String         @unique
+  roleId        String?
+  role          Role?          @relation(fields: [roleId], references: [id])
+  subscriptions Subscription[]
+  blocked       Boolean        @default(false)
+}
+
+model Role {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  name    String   @unique
+  users   User[]
+  admins  Admin[]
+}
+
+model Admin {
+  id        String   @id @default(uuid())
+  created   DateTime @default(now())
+  tokenHash String   @unique
+  roleId    String
+  role      Role     @relation(fields: [roleId], references: [id])
+}
+
+model DownloadJob {
+  id         String   @id @default(uuid())
+  created    DateTime @default(now())
+  owner      String
+  tool       String
+  platform   String
+  status     String
+  bytes      Int      @default(0)
+  inputBytes Int      @default(0)
+  formats    Json?
+  error      String?
+  expires    DateTime
+
+  @@index([owner, created])
+  @@index([expires])
+}
+
+model DownloadHistory {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  job     String
+  bytes   Int
+
+  @@index([created])
+}
+
+model Platform {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  name    String   @unique
+  enabled Boolean  @default(false)
+}
+
+model ProviderStatus {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  name    String   @unique
+  state   String
+  checked DateTime @updatedAt
+}
+
+model MediaMetadata {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  job     String   @unique
+  data    Json
+}
+
+model ProcessingQueue {
+  id       String   @id @default(uuid())
+  created  DateTime @default(now())
+  job      String   @unique
+  attempts Int      @default(0)
+}
+
+model Subscription {
+  id       String    @id @default(uuid())
+  created  DateTime  @default(now())
+  userId   String
+  user     User      @relation(fields: [userId], references: [id])
+  plan     String
+  credits  Int       @default(0)
+  payments Payment[]
+}
+
+model Payment {
+  id             String       @id @default(uuid())
+  created        DateTime     @default(now())
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id])
+  amount         Decimal
+  currency       String
+  reference      String       @unique
+}
+
+model SEOPage {
+  id          String   @id @default(uuid())
+  created     DateTime @default(now())
+  slug        String   @unique
+  title       String
+  description String
+}
+
+model BlogPost {
+  id        String   @id @default(uuid())
+  created   DateTime @default(now())
+  slug      String   @unique
+  title     String
+  body      String
+  published Boolean  @default(false)
+}
+
+model FAQ {
+  id       String   @id @default(uuid())
+  created  DateTime @default(now())
+  slug     String
+  question String
+  answer   String
+
+  @@index([slug])
+}
+
+model Language {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  code    String   @unique
+  enabled Boolean  @default(true)
+}
+
+model Analytics {
+  id       String   @id @default(uuid())
+  created  DateTime @default(now())
+  visitor  String   @unique
+  lastSeen DateTime @updatedAt
+}
+
+model AbuseReport {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  message String
+  closed  Boolean  @default(false)
+}
+
+model CopyrightRequest {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  message String
+  closed  Boolean  @default(false)
+}
+
+model SystemSetting {
+  id      String   @id @default(uuid())
+  created DateTime @default(now())
+  key     String   @unique
+  value   String
+}

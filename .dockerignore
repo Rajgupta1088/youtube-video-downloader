@@ -1,0 +1,13 @@
+.local
+.env*
+.next
+.git
+*.log
+.venv
+node_modules
+.tools
+*.tsbuildinfo
+app.py
+index.html
+__pycache__
+media/__pycache__

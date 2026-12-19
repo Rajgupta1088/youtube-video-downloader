@@ -1,0 +1,73 @@
+x-node: &node
+  build:
+    context: .
+    args:
+      SITE_URL: ${SITE_URL:?set SITE_URL}
+  env_file: .env
+  volumes:
+    - objects:/srv/.local
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  security_opt: ["no-new-privileges:true"]
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: clip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set password}
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","clip"]
+      interval: 5s
+      retries: 12
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes","--requirepass","${REDIS_PASSWORD:?set password}","--maxmemory-policy","noeviction"]
+    volumes: ["jobs:/data"]
+    healthcheck:
+      test: ["CMD-SHELL","redis-cli -a '${REDIS_PASSWORD}' ping | grep PONG"]
+      interval: 5s
+      retries: 12
+  migrate:
+    <<: *node
+    command: ["npx","prisma","migrate","deploy"]
+  web:
+    <<: *node
+    ports: ["127.0.0.1:3200:3000"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  worker:
+    <<: *node
+    command: ["node","worker.mjs"]
+    networks: [default,processing]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      media:
+        condition: service_started
+    restart: unless-stopped
+  media:
+    build: ./media
+    environment:
+      MEDIA_SECRET: ${MEDIA_SECRET:?set processing key}
+    networks: [processing]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=400m,noexec,nosuid"]
+    mem_limit: 1500m
+    pids_limit: 128
+    cpus: 2
+    restart: unless-stopped
+networks:
+  processing:
+    internal: true
+volumes:
+  data:
+  objects:
+  jobs:
