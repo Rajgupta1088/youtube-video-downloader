@@ -142,6 +142,12 @@ export function DownloadPanel({ lang }: { lang: string }) {
     return () => current.current?.abort();
   }, []);
   const source = link?.url;
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!retry) return;
+    const timer = setTimeout(() => setRetry(retry - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [retry]);
   const [hosted, setHosted] = useState(false);
   const [local, setLocal] = useState(false);
   const explicitOnline = useRef(false);
@@ -170,11 +176,14 @@ export function DownloadPanel({ lang }: { lang: string }) {
     setChecking(!!source);
     setFiles({});
     reset();
+    setRetry(0);
     if (!source) return;
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       try {
         const res = await requestMedia(local, JSON.stringify({ url: source, action: "inspect" }), ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        setRetry(Number(res.headers.get("Retry-After")) || 0);
         if (!res.ok) {
           const message = await res.text();
           throw Error(
@@ -225,7 +234,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
   }, [source, refresh, local]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (checking || busy) return;
+    if (checking || busy || retry) return;
     if (info?.rows.length || info?.listed.length) return;
     if (link) {
       scan((n) => n + 1);
@@ -518,10 +527,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
         <button
           type="button"
           className="rescan"
-          disabled={busy}
+          disabled={busy || retry > 0}
           onClick={() => scan((n) => n + 1)}
         >
-          Refresh formats
+          {retry ? "Retry in " + retry + "s" : "Refresh formats"}
         </button>
       )}
       {local && <div className="deckstatus">

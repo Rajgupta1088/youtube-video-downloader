@@ -1,3 +1,4 @@
+import { createInspectionGate } from "../../../lib/inspection-gate.mjs";
 import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
 import { nodeYoutube } from "../../../lib/node-youtube.mjs";
 import { publish, listedExports } from "../../../lib/downloads";
@@ -56,7 +57,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 19 },
+    { version: 20 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -84,7 +85,7 @@ async function youtubePreview(url: string) {
   } catch {}
   return { title: "YouTube", author: "" };
 }
-let inspecting = false;
+const inspectOnce = createInspectionGate();
 let active = false;
 let nextStart = 0;
 function paired(req: Request) {
@@ -93,6 +94,7 @@ function paired(req: Request) {
 }
 const cors = (req: Request) => ({
   "Access-Control-Allow-Origin": req.headers.get("origin")!,
+  "Access-Control-Expose-Headers": "Retry-After",
   "Access-Control-Allow-Methods": "POST",
   "Access-Control-Allow-Headers": "Content-Type, X-Clipnest-Local",
   "Access-Control-Allow-Private-Network": "true",
@@ -147,346 +149,347 @@ async function processMedia(req: Request) {
       { ...(await youtubePreview(link.url)), rows: [], listed },
       { headers: noStore },
     );
-  if (inspect ? inspecting : active || Date.now() < nextStart)
+  const delivery = payload.delivery;
+  const execute = async () => {
+    let dir;
+    const failures: Record<string, string> = {};
+    try {
+      dir = await mkdtemp(join(tmpdir(), "clip-"));
+      const windows = process.platform === "win32";
+      const tools = windows
+        ? ""
+        : await (toolCache ??= prepareTools()).catch(() => "");
+      if (!windows && !tools)
+        return new Response("Server could not provision the download tools.", {
+          status: 503,
+        });
+      const binary = windows
+        ? resolve(".venv/Scripts/yt-dlp.exe")
+        : join(tools, "yt-dlp");
+      const ffmpeg = windows
+        ? resolve(".tools/ffmpeg.exe")
+        : join(tools, "ffmpeg");
+      const merge = await stat(ffmpeg).then(
+        () => true,
+        () => false,
+      );
+      if (!merge && mode === "mp3")
+        return new Response("MP3 conversion requires FFmpeg on this server.", {
+          status: 503,
+        });
+      if (!windows) {
+        for (const tool of merge ? [binary, ffmpeg] : [binary]) {
+          const info = await stat(tool);
+          if (!(info.mode & 0o100)) await chmod(tool, 0o755);
+        }
+      }
+      const options = {
+        cwd: dir,
+        timeout: 90000,
+        signal: req.signal,
+        windowsHide: true,
+        env: windows
+          ? process.env
+          : {
+              NODE_ENV: process.env.NODE_ENV,
+              PATH: process.env.PATH,
+              HOME: dir,
+              TMPDIR: dir,
+              LANG: "C.UTF-8",
+            },
+      };
+      if (!windows) {
+        const startup = await run(binary, ["--version"], {
+          ...options,
+          timeout: 10000,
+        })
+          .then(() => null)
+          .catch((error) => {
+            const reason = String(error.stderr || error.message);
+            console.error("Downloader startup failed", reason.slice(-500));
+            return /GLIBC_[\d.]+.*not found/.test(reason)
+              ? "Incompatible Linux system library."
+              : /failed to map|operation not permitted|permission denied/i.test(
+                    reason,
+                  )
+                ? "Hosting denied loading the bundled runtime libraries."
+                : /No such file or directory|not found/i.test(reason)
+                  ? "A required Linux runtime library is missing."
+                  : "The bundled downloader failed its startup check.";
+          });
+        if (typeof startup === "string")
+          return new Response(startup, { status: 503 });
+      }
+      let source = link.url;
+      if ("short" in link && link.short) {
+        for (let count = 0; count < 3; count++) {
+          const res = await fetch(source, {
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+            cache: "no-store",
+          });
+          await res.body?.cancel();
+          const location = res.headers.get("location");
+          const target = location
+            ? mediaLink(new URL(location, source).href)
+            : null;
+          if (!target || target.site !== "Facebook" || target.url === source)
+            return new Response("Paste the full Facebook video or reel link.", {
+              status: 422,
+            });
+          source = target.url;
+          if (!("short" in target)) break;
+        }
+      }
+      const common = [
+        "--ignore-config",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--playlist-end",
+        "1",
+        "--no-plugin-dirs",
+        "--use-extractors",
+        "youtube,instagram,facebook,facebook:reel,facebookredirecturl,tiktok,vm.tiktok",
+        "--quiet",
+        "--no-progress",
+        "--socket-timeout",
+        "12",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
+        "--match-filter",
+        "!is_live & duration <=? 3600",
+        "--max-filesize",
+        "128M",
+        "--js-runtimes",
+        "node:" + process.execPath,
+        ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
+      ];
+      const node = link.site === "YouTube" && (inspect || mode !== "mp3")
+        ? await nodeYoutube({
+            id, mode, inspect, merge, dir, signal: req.signal, failures, diagnostics,
+            mux: () => run(ffmpeg, [
+              "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
+              "-i", "video.mp4", "-protocol_whitelist", "file", "-i", "audio.m4a",
+              "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "clip.mp4",
+            ], { ...options, timeout: 20000 }),
+          })
+        : null;
+      const engine = node?.engine ?? "yt-dlp";
+      if (inspect) {
+        const info = node?.info ?? describeMedia(JSON.parse(await run(
+          binary,
+          [...common, "--skip-download", "--dump-single-json", source],
+          { ...options, timeout: 45000 },
+        )), merge);
+        if (!info)
+          return new Response("Choose a recorded video up to 60 minutes.", {
+            status: 422,
+          });
+        if (cache.size >= 80) cache.delete(cache.keys().next().value!);
+        const details = { ...info, engine };
+        cache.set(link.url, { info: details, until: Date.now() + 120000 });
+        return Response.json({ ...details, listed, diagnostics }, { headers: noStore });
+      }
+      if (!node) await run(
+        binary,
+        [
+          ...common,
+          ...formatArgs(mode, merge),
+          "-o",
+          mode === "mp3" ? "source.media" : "clip.%(ext)s",
+          source,
+        ],
+        options,
+      );
+      if (mode === "mp3") {
+        const input = await stat(join(dir, "source.media")).catch(() => null);
+        if (!input || input.size > 128 * 1024 * 1024)
+          return new Response("No accessible audio within the file limit.", {
+            status: 422,
+          });
+        await run(ffmpeg, audioArgs(), { ...options, timeout: 20000 }).catch(
+          (err) => {
+            console.error(
+              "Audio conversion",
+              err.code,
+              String(err.stderr).slice(-320),
+            );
+            throw err;
+          },
+        );
+      }
+      const file = join(dir, "clip." + ext);
+      const size = (await stat(file).catch(() => null))?.size;
+      if (!size)
+        return new Response(
+          "No file was produced. Choose a recorded video up to 60 minutes and 128 MiB.",
+          { status: 422 },
+        );
+      if (size > 128 * 1024 * 1024)
+        return new Response("Choose a video under 128 MiB.", { status: 413 });
+      if (delivery === "link") {
+        const ticket = await publish(file, id + "." + ext);
+        ticket.headers.set("X-Download-Engine", engine);
+        if (node?.reused) ticket.headers.set("X-Format-Reused", "yes");
+        return ticket;
+      }
+      const folder = dir;
+      const stream = createReadStream(file);
+      stream.once(
+        "close",
+        () =>
+          void rm(folder, { recursive: true, force: true }).catch(() =>
+            console.error("Cleanup failed"),
+          ),
+      );
+      const response = new Response(Readable.toWeb(stream) as ReadableStream, {
+        headers: {
+          "Content-Type": ext === "mp3" ? "audio/mpeg" : "video/mp4",
+          "Content-Length": String(size),
+          "X-Download-Engine": engine,
+          "Cache-Control": "private, no-store",
+          "Content-Disposition": 'attachment; filename="' + id + "." + ext + '"',
+        },
+      });
+      dir = undefined;
+      return response;
+    } catch (err: any) {
+      const detail = String(err.stderr || err.message || "").replace(
+        /\x1b\[[0-9;]*m/g,
+        "",
+      );
+      console.error(
+        "Download failed",
+        err.code,
+        err.killed,
+        detail.replace(/https?:\/\/\S+/g, "[url]").slice(-900),
+      );
+      if (inspect && link.site === "YouTube" && !req.signal.aborted) {
+        const preview = await youtubePreview(link.url);
+        const limited = /HTTP Error 429|too many requests/i.test(detail);
+        const restricted = /\bbot\b|sign.in|verification|login required/i.test(detail);
+        failures["yt-dlp"] = limited ? "RATE_LIMITED" : restricted ? "VERIFICATION"
+          : /HTTP Error 403/i.test(detail) ? "FORBIDDEN" : "FAILED";
+        return Response.json(
+          {
+            ...preview,
+            listed,
+            rows: [],
+            failures,
+            diagnostics,
+            notice: limited ? "YouTube is rate limiting this server. Try again later."
+              : restricted || failures["youtubei.js"] === "LOGIN_REQUIRED"
+              ? "YouTube requested verification from this server."
+              : "YouTube formats could not be verified. Try another public video.",
+          },
+          { headers: noStore },
+        );
+      }
+      const reasons: [RegExp, string][] = [
+        [
+          /bot|sign.in|login required/i,
+          "YouTube requires verification from the hosting server.",
+        ],
+        [
+          /HTTP Error (429|403)|too many requests/i,
+          "YouTube refused the request from this hosting server.",
+        ],
+        [
+          /format is not available|no video formats/i,
+          "YouTube did not offer this format. Try 720p or another video.",
+        ],
+        [
+          /certificate|SSL|TLS/i,
+          "The hosting server could not verify the media connection.",
+        ],
+        [
+          /PYI-|python|libz|GLIBC|shared object|failed to map/i,
+          "The server could not initialize the download runtime.",
+        ],
+        [
+          /does not match any streams|matches no streams|no audio|does not contain any stream/i,
+          "No audio track was available.",
+        ],
+        [
+          /unknown encoder|libmp3lame/i,
+          "The MP3 encoder is unavailable on this server.",
+        ],
+        [
+          /captcha|challenge|blocked|ip address/i,
+          "YouTube restricted this request from the hosting server.",
+        ],
+        [
+          /ffmpeg|postprocess/i,
+          mode === "mp3"
+            ? "Audio conversion failed on this server."
+            : "The server could not merge audio and video.",
+        ],
+        [
+          /cannot allocate|memory|resource temporarily|pthread|spawn.*EAGAIN/i,
+          "Hosting resource limit reached.",
+        ],
+        [
+          /network is unreachable|name resolution|timed out|connection reset/i,
+          "The hosting server could not reach YouTube.",
+        ],
+        [
+          /unavailable|private video|removed/i,
+          "Video unavailable from this hosting region.",
+        ],
+        [
+          /extractor|unable to extract|player response/i,
+          "The server could not read YouTube video information.",
+        ],
+      ];
+      for (const [pattern, message] of reasons)
+        if (pattern.test(detail))
+          return new Response(message.replace("YouTube", link.site), {
+            status: 422,
+          });
+      if (err.signal)
+        return new Response(
+          "Hosting stopped the downloader before it finished.",
+          { status: 503 },
+        );
+      if (
+        err.code === "ENOENT" &&
+        err.syscall === "stat" &&
+        err.path !== join(dir || "", "clip." + ext)
+      )
+        return new Response("Download tools missing from the server build.", {
+          status: 503,
+        });
+      if (err.code === "EACCES" || err.code === "EPERM")
+        return new Response("Server denied execution of the download tools.", {
+          status: 503,
+        });
+      if (
+        err.code === "EACCES" ||
+        (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))
+      )
+        return new Response("Download tool unavailable on this server.", {
+          status: 503,
+        });
+      return new Response(
+        "Try a public recorded video up to 60 minutes and 128 MiB. The source may restrict access.",
+        { status: 422 },
+      );
+    } finally {
+      if (!inspect) active = false;
+      if (dir)
+        await rm(dir, { recursive: true, force: true }).catch(() =>
+          console.error("Temporary file cleanup failed"),
+        );
+    }
+  };
+  if (inspect) return inspectOnce(link.url, execute, req.signal);
+  if (active || Date.now() < nextStart)
     return new Response("Downloader busy. Try again in a few seconds.", {
       status: 429,
     });
-  if (inspect) inspecting = true;
-  else {
-    active = true;
-    nextStart = Date.now() + 5000;
-  }
-  let dir;
-  const failures: Record<string, string> = {};
-  try {
-    dir = await mkdtemp(join(tmpdir(), "clip-"));
-    const windows = process.platform === "win32";
-    const tools = windows
-      ? ""
-      : await (toolCache ??= prepareTools()).catch(() => "");
-    if (!windows && !tools)
-      return new Response("Server could not provision the download tools.", {
-        status: 503,
-      });
-    const binary = windows
-      ? resolve(".venv/Scripts/yt-dlp.exe")
-      : join(tools, "yt-dlp");
-    const ffmpeg = windows
-      ? resolve(".tools/ffmpeg.exe")
-      : join(tools, "ffmpeg");
-    const merge = await stat(ffmpeg).then(
-      () => true,
-      () => false,
-    );
-    if (!merge && mode === "mp3")
-      return new Response("MP3 conversion requires FFmpeg on this server.", {
-        status: 503,
-      });
-    if (!windows) {
-      for (const tool of merge ? [binary, ffmpeg] : [binary]) {
-        const info = await stat(tool);
-        if (!(info.mode & 0o100)) await chmod(tool, 0o755);
-      }
-    }
-    const options = {
-      cwd: dir,
-      timeout: 90000,
-      signal: req.signal,
-      windowsHide: true,
-      env: windows
-        ? process.env
-        : {
-            NODE_ENV: process.env.NODE_ENV,
-            PATH: process.env.PATH,
-            HOME: dir,
-            TMPDIR: dir,
-            LANG: "C.UTF-8",
-          },
-    };
-    if (!windows) {
-      const startup = await run(binary, ["--version"], {
-        ...options,
-        timeout: 10000,
-      })
-        .then(() => null)
-        .catch((error) => {
-          const reason = String(error.stderr || error.message);
-          console.error("Downloader startup failed", reason.slice(-500));
-          return /GLIBC_[\d.]+.*not found/.test(reason)
-            ? "Incompatible Linux system library."
-            : /failed to map|operation not permitted|permission denied/i.test(
-                  reason,
-                )
-              ? "Hosting denied loading the bundled runtime libraries."
-              : /No such file or directory|not found/i.test(reason)
-                ? "A required Linux runtime library is missing."
-                : "The bundled downloader failed its startup check.";
-        });
-      if (typeof startup === "string")
-        return new Response(startup, { status: 503 });
-    }
-    let source = link.url;
-    if ("short" in link && link.short) {
-      for (let count = 0; count < 3; count++) {
-        const res = await fetch(source, {
-          redirect: "manual",
-          signal: AbortSignal.timeout(5000),
-          cache: "no-store",
-        });
-        await res.body?.cancel();
-        const location = res.headers.get("location");
-        const target = location
-          ? mediaLink(new URL(location, source).href)
-          : null;
-        if (!target || target.site !== "Facebook" || target.url === source)
-          return new Response("Paste the full Facebook video or reel link.", {
-            status: 422,
-          });
-        source = target.url;
-        if (!("short" in target)) break;
-      }
-    }
-    const common = [
-      "--ignore-config",
-      "--no-cache-dir",
-      "--no-playlist",
-      "--playlist-end",
-      "1",
-      "--no-plugin-dirs",
-      "--use-extractors",
-      "youtube,instagram,facebook,facebook:reel,facebookredirecturl,tiktok,vm.tiktok",
-      "--quiet",
-      "--no-progress",
-      "--socket-timeout",
-      "12",
-      "--retries",
-      "1",
-      "--extractor-retries",
-      "1",
-      "--match-filter",
-      "!is_live & duration <=? 3600",
-      "--max-filesize",
-      "128M",
-      "--js-runtimes",
-      "node:" + process.execPath,
-      ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
-    ];
-    const node = link.site === "YouTube" && (inspect || mode !== "mp3")
-      ? await nodeYoutube({
-          id, mode, inspect, merge, dir, signal: req.signal, failures, diagnostics,
-          mux: () => run(ffmpeg, [
-            "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
-            "-i", "video.mp4", "-protocol_whitelist", "file", "-i", "audio.m4a",
-            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "clip.mp4",
-          ], { ...options, timeout: 20000 }),
-        })
-      : null;
-    const engine = node?.engine ?? "yt-dlp";
-    if (inspect) {
-      const info = node?.info ?? describeMedia(JSON.parse(await run(
-        binary,
-        [...common, "--skip-download", "--dump-single-json", source],
-        { ...options, timeout: 45000 },
-      )), merge);
-      if (!info)
-        return new Response("Choose a recorded video up to 60 minutes.", {
-          status: 422,
-        });
-      if (cache.size >= 80) cache.delete(cache.keys().next().value!);
-      const details = { ...info, engine };
-      cache.set(link.url, { info: details, until: Date.now() + 120000 });
-      return Response.json({ ...details, listed, diagnostics }, { headers: noStore });
-    }
-    if (!node) await run(
-      binary,
-      [
-        ...common,
-        ...formatArgs(mode, merge),
-        "-o",
-        mode === "mp3" ? "source.media" : "clip.%(ext)s",
-        source,
-      ],
-      options,
-    );
-    if (mode === "mp3") {
-      const input = await stat(join(dir, "source.media")).catch(() => null);
-      if (!input || input.size > 128 * 1024 * 1024)
-        return new Response("No accessible audio within the file limit.", {
-          status: 422,
-        });
-      await run(ffmpeg, audioArgs(), { ...options, timeout: 20000 }).catch(
-        (err) => {
-          console.error(
-            "Audio conversion",
-            err.code,
-            String(err.stderr).slice(-320),
-          );
-          throw err;
-        },
-      );
-    }
-    const file = join(dir, "clip." + ext);
-    const size = (await stat(file).catch(() => null))?.size;
-    if (!size)
-      return new Response(
-        "No file was produced. Choose a recorded video up to 60 minutes and 128 MiB.",
-        { status: 422 },
-      );
-    if (size > 128 * 1024 * 1024)
-      return new Response("Choose a video under 128 MiB.", { status: 413 });
-    if (payload.delivery === "link") {
-      const ticket = await publish(file, id + "." + ext);
-      ticket.headers.set("X-Download-Engine", engine);
-      if (node?.reused) ticket.headers.set("X-Format-Reused", "yes");
-      return ticket;
-    }
-    const folder = dir;
-    const stream = createReadStream(file);
-    stream.once(
-      "close",
-      () =>
-        void rm(folder, { recursive: true, force: true }).catch(() =>
-          console.error("Cleanup failed"),
-        ),
-    );
-    const response = new Response(Readable.toWeb(stream) as ReadableStream, {
-      headers: {
-        "Content-Type": ext === "mp3" ? "audio/mpeg" : "video/mp4",
-        "Content-Length": String(size),
-        "X-Download-Engine": engine,
-        "Cache-Control": "private, no-store",
-        "Content-Disposition": 'attachment; filename="' + id + "." + ext + '"',
-      },
-    });
-    dir = undefined;
-    return response;
-  } catch (err: any) {
-    const detail = String(err.stderr || err.message || "").replace(
-      /\x1b\[[0-9;]*m/g,
-      "",
-    );
-    console.error(
-      "Download failed",
-      err.code,
-      err.killed,
-      detail.replace(/https?:\/\/\S+/g, "[url]").slice(-900),
-    );
-    if (inspect && link.site === "YouTube" && !req.signal.aborted) {
-      const preview = await youtubePreview(link.url);
-      const limited = /HTTP Error 429|too many requests/i.test(detail);
-      const restricted = /\bbot\b|sign.in|verification|login required/i.test(detail);
-      failures["yt-dlp"] = limited ? "RATE_LIMITED" : restricted ? "VERIFICATION"
-        : /HTTP Error 403/i.test(detail) ? "FORBIDDEN" : "FAILED";
-      return Response.json(
-        {
-          ...preview,
-          listed,
-          rows: [],
-          failures,
-          diagnostics,
-          notice: limited ? "YouTube is rate limiting this server. Try again later."
-            : restricted || failures.distube === "BOT_CHECK"
-            ? "YouTube requested verification from this server."
-            : "YouTube formats could not be verified. Try another public video.",
-        },
-        { headers: noStore },
-      );
-    }
-    const reasons: [RegExp, string][] = [
-      [
-        /bot|sign.in|login required/i,
-        "YouTube requires verification from the hosting server.",
-      ],
-      [
-        /HTTP Error (429|403)|too many requests/i,
-        "YouTube refused the request from this hosting server.",
-      ],
-      [
-        /format is not available|no video formats/i,
-        "YouTube did not offer this format. Try 720p or another video.",
-      ],
-      [
-        /certificate|SSL|TLS/i,
-        "The hosting server could not verify the media connection.",
-      ],
-      [
-        /PYI-|python|libz|GLIBC|shared object|failed to map/i,
-        "The server could not initialize the download runtime.",
-      ],
-      [
-        /does not match any streams|matches no streams|no audio|does not contain any stream/i,
-        "No audio track was available.",
-      ],
-      [
-        /unknown encoder|libmp3lame/i,
-        "The MP3 encoder is unavailable on this server.",
-      ],
-      [
-        /captcha|challenge|blocked|ip address/i,
-        "YouTube restricted this request from the hosting server.",
-      ],
-      [
-        /ffmpeg|postprocess/i,
-        mode === "mp3"
-          ? "Audio conversion failed on this server."
-          : "The server could not merge audio and video.",
-      ],
-      [
-        /cannot allocate|memory|resource temporarily|pthread|spawn.*EAGAIN/i,
-        "Hosting resource limit reached.",
-      ],
-      [
-        /network is unreachable|name resolution|timed out|connection reset/i,
-        "The hosting server could not reach YouTube.",
-      ],
-      [
-        /unavailable|private video|removed/i,
-        "Video unavailable from this hosting region.",
-      ],
-      [
-        /extractor|unable to extract|player response/i,
-        "The server could not read YouTube video information.",
-      ],
-    ];
-    for (const [pattern, message] of reasons)
-      if (pattern.test(detail))
-        return new Response(message.replace("YouTube", link.site), {
-          status: 422,
-        });
-    if (err.signal)
-      return new Response(
-        "Hosting stopped the downloader before it finished.",
-        { status: 503 },
-      );
-    if (
-      err.code === "ENOENT" &&
-      err.syscall === "stat" &&
-      err.path !== join(dir || "", "clip." + ext)
-    )
-      return new Response("Download tools missing from the server build.", {
-        status: 503,
-      });
-    if (err.code === "EACCES" || err.code === "EPERM")
-      return new Response("Server denied execution of the download tools.", {
-        status: 503,
-      });
-    if (
-      err.code === "EACCES" ||
-      (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))
-    )
-      return new Response("Download tool unavailable on this server.", {
-        status: 503,
-      });
-    return new Response(
-      "Try a public recorded video up to 60 minutes and 128 MiB. The source may restrict access.",
-      { status: 422 },
-    );
-  } finally {
-    if (inspect) inspecting = false;
-    else active = false;
-    if (dir)
-      await rm(dir, { recursive: true, force: true }).catch(() =>
-        console.error("Temporary file cleanup failed"),
-      );
-  }
+  active = true;
+  nextStart = Date.now() + 5000;
+  return execute();
 }
