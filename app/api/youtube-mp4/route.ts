@@ -29,7 +29,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 4 },
+    { version: 5 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -135,7 +135,62 @@ export async function POST(req: Request) {
       },
     });
   } catch (err: any) {
-    console.error("Download failed", err.code, err.killed);
+    const detail = String(err.stderr || err.message || "").replace(
+      /\x1b\[[0-9;]*m/g,
+      "",
+    );
+    console.error(
+      "Download failed",
+      err.code,
+      err.killed,
+      detail.replace(/https?:\/\/\S+/g, "[url]").slice(-900),
+    );
+    const reasons: [RegExp, string][] = [
+      [
+        /bot|sign.in|login required/i,
+        "YouTube requires verification from the hosting server.",
+      ],
+      [
+        /HTTP Error (429|403)|too many requests/i,
+        "YouTube refused the request from this hosting server.",
+      ],
+      [
+        /format is not available|no video formats/i,
+        "YouTube did not offer a compatible MP4 format to this server.",
+      ],
+      [
+        /certificate|SSL|TLS/i,
+        "The hosting server could not verify the media connection.",
+      ],
+      [
+        /PYI-|python|libz|GLIBC|shared object|failed to map/i,
+        "The server could not initialize the download runtime.",
+      ],
+      [/ffmpeg|postprocess/i, "The server could not merge audio and video."],
+      [
+        /cannot allocate|memory|resource temporarily|pthread|spawn.*EAGAIN/i,
+        "Hosting resource limit reached.",
+      ],
+      [
+        /network is unreachable|name resolution|timed out|connection reset/i,
+        "The hosting server could not reach YouTube.",
+      ],
+      [
+        /unavailable|private video|removed/i,
+        "Video unavailable from this hosting region.",
+      ],
+      [
+        /extractor|unable to extract|player response/i,
+        "The server could not read YouTube video information.",
+      ],
+    ];
+    for (const [pattern, message] of reasons)
+      if (pattern.test(detail)) return new Response(message, { status: 422 });
+    if (err.signal)
+      return new Response(
+        "Hosting stopped the downloader before it finished.",
+        { status: 503 },
+      );
     if (
       err.code === "ENOENT" &&
       err.syscall === "stat" &&
