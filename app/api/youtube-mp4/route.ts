@@ -56,7 +56,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 17 },
+    { version: 18 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -337,6 +337,7 @@ async function processMedia(req: Request) {
     if (payload.delivery === "link") {
       const ticket = await publish(file, id + "." + ext);
       ticket.headers.set("X-Download-Engine", engine);
+      if (node?.reused) ticket.headers.set("X-Format-Reused", "yes");
       return ticket;
     }
     const folder = dir;
