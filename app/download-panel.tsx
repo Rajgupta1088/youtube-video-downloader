@@ -144,14 +144,18 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const source = link?.url;
   const [hosted, setHosted] = useState(false);
   const [local, setLocal] = useState(false);
+  const explicitOnline = useRef(false);
   useEffect(() => {
     if (location.origin !== host) return;
     setHosted(true);
     try {
-      setLocal(localStorage.getItem("clipnest.processor") === "desktop");
+      const saved = localStorage.getItem("clipnest.processor");
+      explicitOnline.current = saved === "online";
+      setLocal(saved === "desktop");
     } catch { /* Storage may be disabled. */ }
   }, []);
   function changeProcessor(desktopEnabled: boolean) {
+    explicitOnline.current = !desktopEnabled;
     reset();
     setFiles({});
     setInfo(null);
@@ -184,7 +188,17 @@ export function DownloadPanel({ lang }: { lang: string }) {
         setInfo(data);
         if (!data.rows.length && !data.listed.length) {
           if (!local && location.origin === host && data.notice) {
-            fail("YouTube blocked the online server. Select Use this computer and allow local network access to load formats from Clipnest on this PC.");
+            if (!explicitOnline.current && navigator.permissions) {
+              const access = await navigator.permissions.query({
+                name: "local-network-access" as PermissionName,
+              }).catch(() => null);
+              if (ctrl.signal.aborted) return;
+              if (access?.state === "granted" && !explicitOnline.current) {
+                setLocal(true);
+                return;
+              }
+            }
+            fail(data.notice + " If Clipnest is running on this PC, select Use this computer.");
             offer(true);
             return;
           }
@@ -366,7 +380,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
           <input type="checkbox" checked={local} disabled={busy}
             onChange={(e) => changeProcessor(e.target.checked)} />
           <strong>Use this computer</strong>
-          <small>{local ? "Clipnest on this PC · Saved in this browser" : "Requires Clipnest running on this PC"}</small>
+          <small>{local ? "Processing on this PC" : "Requires Clipnest running on this PC"}</small>
         </label>
       )}
       {checking ? (

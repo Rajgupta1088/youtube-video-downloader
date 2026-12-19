@@ -56,7 +56,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 15 },
+    { version: 16 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -155,6 +155,7 @@ async function processMedia(req: Request) {
     nextStart = Date.now() + 5000;
   }
   let dir;
+  const failures: Record<string, string> = {};
   try {
     dir = await mkdtemp(join(tmpdir(), "clip-"));
     const windows = process.platform === "win32";
@@ -270,7 +271,7 @@ async function processMedia(req: Request) {
     ];
     const node = link.site === "YouTube" && (inspect || mode !== "mp3")
       ? await nodeYoutube({
-          id, mode, inspect, merge, dir, signal: req.signal,
+          id, mode, inspect, merge, dir, signal: req.signal, failures,
           mux: () => run(ffmpeg, [
             "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
             "-i", "video.mp4", "-protocol_whitelist", "file", "-i", "audio.m4a",
@@ -369,17 +370,19 @@ async function processMedia(req: Request) {
     );
     if (inspect && link.site === "YouTube" && !req.signal.aborted) {
       const preview = await youtubePreview(link.url);
-      const restricted =
-        /bot|sign.in|verification|login required|HTTP Error (403|429)/i.test(
-          detail,
-        );
+      const limited = /HTTP Error 429|too many requests/i.test(detail);
+      const restricted = /\bbot\b|sign.in|verification|login required/i.test(detail);
+      failures["yt-dlp"] = limited ? "RATE_LIMITED" : restricted ? "VERIFICATION"
+        : /HTTP Error 403/i.test(detail) ? "FORBIDDEN" : "FAILED";
       return Response.json(
         {
           ...preview,
           listed,
           rows: [],
-          notice: restricted
-            ? "YouTube requires verification or has restricted access from this server."
+          failures,
+          notice: limited ? "YouTube is rate limiting this server. Try again later."
+            : restricted || failures.distube === "BOT_CHECK"
+            ? "YouTube requested verification from this server."
             : "YouTube formats could not be verified. Try another public video.",
         },
         { headers: noStore },
