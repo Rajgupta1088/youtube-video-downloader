@@ -1,6 +1,6 @@
 ﻿# Clipnest
 
-Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. The social download endpoint handles authorized public recordings separately from the upload queue. The project does not request social passwords, cookies or browser sessions.
+Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. The social download endpoint handles authorized public recordings separately from the upload queue. The project does not request social passwords, cookies or browser sessions. 
 
 ## Try the existing Windows workspace
 
