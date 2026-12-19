@@ -27,6 +27,12 @@ async function prepareTools() {
     throw error;
   }
 }
+export function GET() {
+  return Response.json(
+    { version: 4 },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
 let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
@@ -59,8 +65,12 @@ export async function POST(req: Request) {
     const ffmpeg = windows
       ? resolve(".tools/ffmpeg.exe")
       : join(tools, "ffmpeg");
+    const merge = await stat(ffmpeg).then(
+      () => true,
+      () => false,
+    );
     if (!windows) {
-      for (const tool of [binary, ffmpeg]) {
+      for (const tool of merge ? [binary, ffmpeg] : [binary]) {
         const info = await stat(tool);
         if (!(info.mode & 0o100)) await chmod(tool, 0o755);
       }
@@ -85,10 +95,11 @@ export async function POST(req: Request) {
         "32M",
         "--js-runtimes",
         "node:" + process.execPath,
-        "--ffmpeg-location",
-        ffmpeg,
+        ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
         "-f",
-        "bv[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]",
+        merge
+          ? "bv[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]"
+          : "b[ext=mp4][height<=720]",
         "--merge-output-format",
         "mp4",
         "-o",

@@ -17,10 +17,11 @@ export async function installTools(directory) {
     throw Error("Invalid downloader checksum");
   await mkdir(directory, { recursive: true });
   await writeFile(directory + "/yt-dlp", bytes);
+  await chmod(directory + "/yt-dlp", 0o755);
   await copyFile(
     "node_modules/@ffmpeg-installer/linux-x64/ffmpeg",
     directory + "/ffmpeg",
-  );
-  for (const name of ["yt-dlp", "ffmpeg"])
-    await chmod(directory + "/" + name, 0o755);
+  )
+    .then(() => chmod(directory + "/ffmpeg", 0o755))
+    .catch(() => console.warn("Only pre-merged MP4 formats available"));
 }
