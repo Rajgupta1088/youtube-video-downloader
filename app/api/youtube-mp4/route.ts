@@ -1,3 +1,4 @@
+import { validOrigin } from "../../../lib/origin";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
@@ -8,14 +9,7 @@ const run = promisify(execFile);
 let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
-  const origin = req.headers.get("origin");
-  const site =
-    process.env.SITE_URL || "https://aligned-red-reindeer-05.hostingersite.com";
-  if (
-    !origin ||
-    origin !== site ||
-    new URL(origin).host !== req.headers.get("host")
-  )
+  if (!validOrigin(req))
     return new Response("Invalid origin", { status: 403 });
   if (Number(req.headers.get("content-length")) !== 11)
     return new Response("Invalid video ID", { status: 400 });
@@ -96,6 +90,10 @@ export async function POST(req: Request) {
     });
   } catch (err: any) {
     console.error("Download failed", err.code, err.killed);
+    if (/confirm you.re not a bot|sign in to confirm/i.test(err.stderr || ""))
+      return new Response("YouTube requires verification from this hosting server.", {status: 422});
+    if (/failed to load python|cannot open shared object|GLIBC_|permission denied/i.test(err.stderr || ""))
+      return new Response("The hosting runtime cannot launch the download tool.", {status: 503});
     if (
       err.code === "EACCES" ||
       (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))

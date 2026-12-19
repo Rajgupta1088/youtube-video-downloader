@@ -1,3 +1,4 @@
+import { validOrigin, site } from "../../../lib/origin";
 import { dashboard, update } from "../../../lib/operations";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -14,7 +15,6 @@ import JSZip from "jszip";
 
 const fail = (error: string, status = 400) =>
   NextResponse.json({ error }, { status });
-const site = process.env.SITE_URL || "https://aligned-red-reindeer-05.hostingersite.com";
 const cookie = {
   httpOnly: true,
   sameSite: "strict" as const,
@@ -42,7 +42,7 @@ async function handle(req: NextRequest) {
   const post = req.method === "POST";
   if (
     post &&
-    (req.headers.get("origin") !== site || req.headers.get("x-clip") !== "1")
+    (!validOrigin(req) || req.headers.get("x-clip") !== "1")
   )
     return fail("Invalid origin", 403);
   if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
