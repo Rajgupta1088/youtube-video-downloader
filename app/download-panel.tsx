@@ -1,5 +1,6 @@
 "use client";
 import { validDownloadPath } from "../lib/download-path.mjs";
+import { downloadCandidates } from "../lib/auto-download.mjs";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -244,6 +245,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
     await prepare(mode);
   }
   const [progress, setProgress] = useState("");
+  const automatic: Variant[] = downloadCandidates(info?.rows ?? []);
   async function prepare(
     selected: string,
     height?: number | null,
@@ -257,7 +259,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
       );
       return;
     }
-    const jobs = all
+    const auto = selected === "auto" && !all;
+    const jobs = auto ? automatic : all
       ? (info?.rows || []).filter(
           (row) =>
             !(row.exact && row.bytes && row.bytes > 134217728) &&
@@ -275,7 +278,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
         const selected = job.mode;
         const height = job.height;
         choose(selected);
-        setProgress(all ? index + 1 + " of " + jobs.length : "");
+        setProgress(auto ? height + "p" : all ? index + 1 + " of " + jobs.length : "");
+        if (auto && files[selected]?.expires > Date.now()) {
+          setReady(files[selected]);
+          break;
+        }
         while (Date.now() < nextTime && !controller.signal.aborted)
           await new Promise((r) => setTimeout(r, 200));
         controller.signal.throwIfAborted();
@@ -287,6 +294,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
               delivery: "link",
             }), controller.signal);
           if (!response.ok) {
+            if (auto && response.status === 413 && index + 1 < jobs.length) {
+              await response.body?.cancel();
+              continue;
+            }
             offer(
               location.protocol === "https:" &&
                 [422, 503, 504].includes(response.status),
@@ -304,7 +315,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
           const ticket = { ...result, path: (local ? desktop : "") + result.path, height: height || 0 };
           setFiles((prev) => ({ ...prev, [selected]: ticket }));
 
-          if (!all) setReady(ticket);
+          if (!all) {
+            setReady(ticket);
+            break;
+          }
         } catch (error) {
           if (!all || controller.signal.aborted) throw error;
           skipped.push(
@@ -444,6 +458,17 @@ export function DownloadPanel({ lang }: { lang: string }) {
               </button>
             </div>
           ))}
+          {link?.site === "YouTube" && automatic.length > 0 && (
+            <button
+              type="button"
+              className="saveclip"
+              disabled={busy}
+              onClick={() => void prepare("auto")}
+            >
+              <ArrowDownToLine size={18} />
+              {hi ? "Download link banayein" : "Get download link"} (MP4 · ≤{automatic[0].height}p)
+            </button>
+          )}
           {info.rows.length > 1 && (
             <div className="allSizes">
               <button
@@ -629,7 +654,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
               <div>
                 <strong>{ready.name}</strong>
                 <p>
-                  {link.site} / {sizeLabel(ready.size)} /{" "}
+                  {link.site} / {ready.height ? ready.height + "p / " : ""}{sizeLabel(ready.size)} /{" "}
                   {ready.size.toLocaleString()} bytes
                 </p>
               </div>
@@ -638,6 +663,16 @@ export function DownloadPanel({ lang }: { lang: string }) {
               <ArrowDownToLine size={20} />
               Download Now
             </a>
+            {!localOnly && ready.path.startsWith("/api/download?") && (
+              <a
+                className="copyClip"
+                href={ready.path.replace("/api/download?", "/api/play?")}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Play in browser
+              </a>
+            )}
             {localOnly ? (
               <section className="shareBox">
                 <label>
