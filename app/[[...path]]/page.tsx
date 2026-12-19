@@ -1,3 +1,4 @@
+import { DownloadPanel } from "../download-panel";
 import { label, guides } from "../../lib/guides";
 import { notFound } from "next/navigation";
 import {
@@ -71,6 +72,7 @@ const brands = [
   siVimeo,
   siReddit,
 ];
+const downloadable = (name:string)=>/^(YouTube|Facebook|Instagram|TikTok)/.test(name);
 function info(path: string[] = []) {
   const parts = [...path];
   const lang = Object.hasOwn(locales, parts[0]) ? parts.shift()! : "en";
@@ -87,7 +89,7 @@ function info(path: string[] = []) {
   const policy = Object.hasOwn(legal, slug) ? legal[slug] : null;
   const title =
     (spec && label(lang, tool)) ||
-    (platform && platform + " link checker") ||
+    (platform && platform + (downloadable(platform)?" downloader":" link checker")) ||
     policy?.[0] ||
     (
       {
@@ -103,7 +105,7 @@ function info(path: string[] = []) {
       " " +
       t[12]
     : platform
-      ? "Check " +
+      ? downloadable(platform) ? "Save authorized public videos as MP4 or MP3 when the source allows access." : "Check " +
         platform +
         " link recognition and learn how to process an authorized export."
       : policy?.[1] || t[3];
@@ -229,21 +231,21 @@ export default async function Page({ params }: Props) {
       ? [
           [
             "Can I download from " + platform + " here?",
-            "No. Upload a copy you have permission to use to the converter.",
+            downloadable(platform)?"Use a public link to a single video. If the platform requires login or verification, export your own copy there.":"Upload a copy you have permission to use to the converter.",
           ],
         ]
       : [
           [
             "Which links can I download?",
-            "HTTPS links to MP4, MOV and WebM files on approved hosts. Open Approved hosts to check the current list. Social links are recognized only.",
+            "Use a public YouTube, Instagram, Facebook or TikTok video link. Some sources require verification or restrict downloads. Only save media you have permission to use.",
           ],
           [
             "Can I extract audio without downloading a video again?",
-            "Yes. Open My files and select MP3 on a saved video that has an audio track.",
+            "Select MP3 for audio only. The video must have an accessible audio track.",
           ],
           [
             "How long do my files stay available?",
-            "Each result shows its expiry time. Use the trash icon in My files to remove it sooner.",
+            "Link downloads are sent straight to your browser. Temporary server files are removed after transfer.",
           ],
           [
             "Will conversion improve my video quality?",
@@ -291,53 +293,14 @@ export default async function Page({ params }: Props) {
       <Header lang={lang} slug={slug} />
       <main>
         {home ? (
-          <section className="hero">
+          <section className="hero release">
             <Waves />
             <div className="heroInner">
-              <a className="badge" href={root + "tools"}>
-                <span />
-                {lang === "en" ? "20 media tools" : t[9] + " (20)"} <b>·</b>{" "}
-                {lang === "hi" ? t[7] : "No sign-up required"}
-              </a>
-              <h1>
-                {t[1]} <em>{t[2]}</em>
-              </h1>
-              <p className="tagline">{t[3]}</p>
-              <Studio lang={lang} />
-              <div className="brands">
-                <a href={root + "platforms"}>{t[15]}</a>
-                {brands.map((b, i) => (
-                  <a
-                    title={support[i] + " · Recognition only"}
-                    aria-label={support[i] + " link availability"}
-                    key={b.title}
-                    href={
-                      root +
-                      Object.keys(pages).find((k) => pages[k] === support[i])
-                    }
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="22"
-                      height="22"
-                      fill={
-                        i === 3 || i === 5
-                          ? "currentColor"
-                          : i === 4
-                            ? "#ffd600"
-                            : "#" + b.hex
-                      }
-                      stroke={i === 4 ? "#171927" : "none"}
-                      strokeWidth=".9"
-                    >
-                      <path d={b.path} />
-                    </svg>
-                  </a>
-                ))}
-                <a className="more" href={root + "platforms"}>
-                  +{Object.keys(pages).length - brands.length}
-                </a>
-              </div>
+              <div className="sourcebar">{brands.slice(0,4).map((b,i)=><a key={b.title} href={root+Object.keys(pages).find(k=>pages[k]===support[i])}><svg viewBox="0 0 24 24" width="18" height="18" fill={i===3?"currentColor":"#"+b.hex}><path d={b.path}/></svg>{support[i]}</a>)}</div>
+              <h1>{lang==="en"?"Video":t[1]} <em>{t[2]}</em></h1>
+              <p className="tagline">{lang==="en"?"Paste a public link. Choose MP4 or MP3. Save to your device.":t[3]}</p>
+              <DownloadPanel lang={lang}/>
+              <details className="advancedMedia"><summary>{t[7]} / {lang==="hi"?t[15]:"Direct file links"}</summary><Studio lang={lang}/></details>
             </div>
           </section>
         ) : (
@@ -361,13 +324,7 @@ export default async function Page({ params }: Props) {
                     </a>
                   </p>
                 )}
-                <p>
-                  Link downloads unavailable ·{" "}
-                  <a href={root + "video-converter"}>
-                    Convert an exported file
-                  </a>
-                </p>
-                <Studio lang={lang} />
+                {downloadable(platform)?<DownloadPanel lang={lang}/>:<Studio lang={lang}/>}
               </>
             ) : policy ? (
               <>
@@ -383,14 +340,12 @@ export default async function Page({ params }: Props) {
             ) : slug === "platforms" ? (
               <>
                 <p>
-                  Only permitted direct video links on approved hosts can be
-                  processed. These services are recognized for link
-                  identification only.
+                  Access depends on the source platform and the available media formats.
                 </p>
                 <div className="gridcards">
                   {Object.entries(pages).map(([k, v]) => (
                     <a key={k} href={root + k}>
-                      {v} · Unavailable
+                      {v} / {downloadable(v)?"Public links":"Recognition only"}
                     </a>
                   ))}
                 </div>
@@ -450,17 +405,17 @@ export default async function Page({ params }: Props) {
                   [
                     ShieldCheck,
                     "Choose your media",
-                    "Use an approved link or your own export. Confirm you have permission.",
+                    "Paste the link to a public recording you have permission to download.",
                   ],
                   [
                     Zap,
                     "Pick a format",
-                    "Keep the original or open a tool to convert, trim or extract a frame.",
+                    "Select a video resolution or choose MP3 to save only the audio.",
                   ],
                   [
                     MonitorSmartphone,
                     "Save your file",
-                    "Preview the result and download it before the expiry shown in My files.",
+                    "Keep the page open until your browser starts the download.",
                   ],
                 ].map(([Icon, a, b]: any) => (
                   <div key={a}>

@@ -1,17 +1,25 @@
+import { mediaLink, choices, formatArgs } from "../../../lib/media-link.mjs";
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { installTools } from "../../../scripts/install-downloader.mjs";
 import { validOrigin } from "../../../lib/origin";
 import { execFile } from "node:child_process";
 import type { ExecFileOptions } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
 function run(binary: string, args: string[], options: ExecFileOptions) {
   return new Promise<void>((resolve, reject) => {
-    execFile(binary, args, {...options, encoding: "utf8"}, (error, _stdout, stderr) => {
-      if (error) reject(Object.assign(error, {stderr}));
-      else resolve();
-    });
+    execFile(
+      binary,
+      args,
+      { ...options, encoding: "utf8" },
+      (error, _stdout, stderr) => {
+        if (error) reject(Object.assign(error, { stderr }));
+        else resolve();
+      },
+    );
   });
 }
 let toolCache: Promise<string> | undefined;
@@ -39,7 +47,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 7 },
+    { version: 8 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -47,11 +55,27 @@ let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
   if (!validOrigin(req)) return new Response("Invalid origin", { status: 403 });
-  if (Number(req.headers.get("content-length")) !== 11)
-    return new Response("Invalid video ID", { status: 400 });
-  const id = await req.text();
-  if (!/^[a-zA-Z0-9_-]{11}$/.test(id))
-    return new Response("Invalid video ID", { status: 400 });
+  const length = Number(req.headers.get("content-length"));
+  if (!length || length > 4096)
+    return new Response("Invalid request size", { status: 400 });
+  const raw = await req.text();
+  const legacy = /^[a-zA-Z0-9_-]{11}$/.test(raw);
+  let payload;
+  try {
+    payload = legacy
+      ? { url: "https://youtu.be/" + raw, mode: "720" }
+      : JSON.parse(raw);
+  } catch {
+    return new Response("Invalid link", { status: 400 });
+  }
+  const link = mediaLink(payload?.url);
+  const mode = payload?.mode;
+  if (!link || !choices.includes(mode))
+    return new Response("Use a supported public video link and format.", {
+      status: 400,
+    });
+  const ext = mode === "mp3" ? "mp3" : "mp4";
+  const id = link.id;
   if (active || Date.now() < nextStart)
     return new Response("Downloader busy. Try again in a few seconds.", {
       status: 429,
@@ -79,6 +103,10 @@ export async function POST(req: Request) {
       () => true,
       () => false,
     );
+    if (!merge && mode === "mp3")
+      return new Response("MP3 conversion requires FFmpeg on this server.", {
+        status: 503,
+      });
     if (!windows) {
       for (const tool of merge ? [binary, ffmpeg] : [binary]) {
         const info = await stat(tool);
@@ -120,12 +148,38 @@ export async function POST(req: Request) {
       if (typeof startup === "string")
         return new Response(startup, { status: 503 });
     }
+    let source = link.url;
+    if ("short" in link && link.short) {
+      for (let count = 0; count < 3; count++) {
+        const res = await fetch(source, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(5000),
+          cache: "no-store",
+        });
+        await res.body?.cancel();
+        const location = res.headers.get("location");
+        const target = location
+          ? mediaLink(new URL(location, source).href)
+          : null;
+        if (!target || target.site !== "Facebook" || target.url === source)
+          return new Response("Paste the full Facebook video or reel link.", {
+            status: 422,
+          });
+        source = target.url;
+        if (!("short" in target)) break;
+      }
+    }
     await run(
       binary,
       [
         "--ignore-config",
         "--no-cache-dir",
         "--no-playlist",
+        "--playlist-end",
+        "1",
+        "--no-plugin-dirs",
+        "--use-extractors",
+        "youtube,instagram,facebook,facebook:reel,facebookredirecturl,tiktok,vm.tiktok",
         "--quiet",
         "--no-progress",
         "--socket-timeout",
@@ -135,36 +189,47 @@ export async function POST(req: Request) {
         "--extractor-retries",
         "1",
         "--match-filter",
-        "!is_live & duration <= 1800",
+        "!is_live & duration <=? 1800",
         "--max-filesize",
-        "32M",
+        "128M",
         "--js-runtimes",
         "node:" + process.execPath,
         ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
-        "-f",
-        merge
-          ? "bv[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]"
-          : "b[ext=mp4][height<=720]",
-        "--merge-output-format",
-        "mp4",
+        ...formatArgs(mode, merge),
         "-o",
         "clip.%(ext)s",
-        "https://www.youtube.com/watch?v=" + id,
+        source,
       ],
       options,
     );
-    const file = join(dir, "clip.mp4");
-    const size = (await stat(file)).size;
-    if (!size || size > 32 * 1024 * 1024)
-      return new Response("Choose a video under 32 MiB.", { status: 413 });
-    const data = await readFile(file);
-    return new Response(new Uint8Array(data), {
+    const file = join(dir, "clip." + ext);
+    const size = (await stat(file).catch(() => null))?.size;
+    if (!size)
+      return new Response(
+        "No file was produced. Choose a recorded video under 30 minutes and 128 MiB.",
+        { status: 422 },
+      );
+    if (size > 128 * 1024 * 1024)
+      return new Response("Choose a video under 128 MiB.", { status: 413 });
+    const folder = dir;
+    const stream = createReadStream(file);
+    stream.once(
+      "close",
+      () =>
+        void rm(folder, { recursive: true, force: true }).catch(() =>
+          console.error("Cleanup failed"),
+        ),
+    );
+    const response = new Response(Readable.toWeb(stream) as ReadableStream, {
       headers: {
-        "Content-Type": "video/mp4",
+        "Content-Type": ext === "mp3" ? "audio/mpeg" : "video/mp4",
+        "Content-Length": String(size),
         "Cache-Control": "private, no-store",
-        "Content-Disposition": 'attachment; filename="' + id + '.mp4"',
+        "Content-Disposition": 'attachment; filename="' + id + "." + ext + '"',
       },
     });
+    dir = undefined;
+    return response;
   } catch (err: any) {
     const detail = String(err.stderr || err.message || "").replace(
       /\x1b\[[0-9;]*m/g,
@@ -187,7 +252,7 @@ export async function POST(req: Request) {
       ],
       [
         /format is not available|no video formats/i,
-        "YouTube did not offer a compatible MP4 format to this server.",
+        "YouTube did not offer this format. Try 720p or another video.",
       ],
       [
         /certificate|SSL|TLS/i,
@@ -216,7 +281,10 @@ export async function POST(req: Request) {
       ],
     ];
     for (const [pattern, message] of reasons)
-      if (pattern.test(detail)) return new Response(message, { status: 422 });
+      if (pattern.test(detail))
+        return new Response(message.replace("YouTube", link.site), {
+          status: 422,
+        });
     if (err.signal)
       return new Response(
         "Hosting stopped the downloader before it finished.",
@@ -225,7 +293,7 @@ export async function POST(req: Request) {
     if (
       err.code === "ENOENT" &&
       err.syscall === "stat" &&
-      err.path !== join(dir || "", "clip.mp4")
+      err.path !== join(dir || "", "clip." + ext)
     )
       return new Response("Download tools missing from the server build.", {
         status: 503,
@@ -256,7 +324,7 @@ export async function POST(req: Request) {
         status: 503,
       });
     return new Response(
-      "Try a public recorded video under 30 minutes and 32 MiB. The source may restrict access.",
+      "Try a public recorded video under 30 minutes and 128 MiB. The source may restrict access.",
       { status: 422 },
     );
   } finally {
