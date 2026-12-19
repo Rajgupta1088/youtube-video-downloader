@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mediaLink, formatArgs } from "../lib/media-link.mjs";
+import { mediaLink, formatArgs, audioArgs } from "../lib/media-link.mjs";
 test("single links strip tracking and playlists", () => {
   for (const url of [
     "https://youtu.be/LC2yoSCQpZI?si=x",
@@ -46,6 +46,6 @@ test("quality selectors never substitute 720p for 4K", () => {
   for (const m of ["1080", "2160"])
     for (const merge of [true, false])
       assert.ok(formatArgs(m, merge)[1].includes("[height=" + m + "]"));
-  assert.ok(formatArgs("mp3", true).includes("192K"));
+  assert.ok(audioArgs().includes("192K"));
   assert.throws(() => formatArgs("--exec", true));
 });

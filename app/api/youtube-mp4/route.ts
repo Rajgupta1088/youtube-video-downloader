@@ -1,4 +1,9 @@
-import { mediaLink, choices, formatArgs } from "../../../lib/media-link.mjs";
+import {
+  mediaLink,
+  choices,
+  formatArgs,
+  audioArgs,
+} from "../../../lib/media-link.mjs";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { installTools } from "../../../scripts/install-downloader.mjs";
@@ -47,7 +52,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 8 },
+    { version: 9 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -197,11 +202,28 @@ export async function POST(req: Request) {
         ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
         ...formatArgs(mode, merge),
         "-o",
-        "clip.%(ext)s",
+        mode === "mp3" ? "source.media" : "clip.%(ext)s",
         source,
       ],
       options,
     );
+    if (mode === "mp3") {
+      const input = await stat(join(dir, "source.media")).catch(() => null);
+      if (!input || input.size > 128 * 1024 * 1024)
+        return new Response("No accessible audio within the file limit.", {
+          status: 422,
+        });
+      await run(ffmpeg, audioArgs(), { ...options, timeout: 20000 }).catch(
+        (err) => {
+          console.error(
+            "Audio conversion",
+            err.code,
+            String(err.stderr).slice(-320),
+          );
+          throw err;
+        },
+      );
+    }
     const file = join(dir, "clip." + ext);
     const size = (await stat(file).catch(() => null))?.size;
     if (!size)
@@ -262,7 +284,24 @@ export async function POST(req: Request) {
         /PYI-|python|libz|GLIBC|shared object|failed to map/i,
         "The server could not initialize the download runtime.",
       ],
-      [/ffmpeg|postprocess/i, "The server could not merge audio and video."],
+      [
+        /does not match any streams|matches no streams|no audio|does not contain any stream/i,
+        "No audio track was available.",
+      ],
+      [
+        /unknown encoder|libmp3lame/i,
+        "The MP3 encoder is unavailable on this server.",
+      ],
+      [
+        /captcha|challenge|blocked|ip address/i,
+        "YouTube restricted this request from the hosting server.",
+      ],
+      [
+        /ffmpeg|postprocess/i,
+        mode === "mp3"
+          ? "Audio conversion failed on this server."
+          : "The server could not merge audio and video.",
+      ],
       [
         /cannot allocate|memory|resource temporarily|pthread|spawn.*EAGAIN/i,
         "Hosting resource limit reached.",
@@ -302,20 +341,6 @@ export async function POST(req: Request) {
       return new Response("Server denied execution of the download tools.", {
         status: 503,
       });
-    if (/confirm you.re not a bot|sign in to confirm/i.test(err.stderr || ""))
-      return new Response(
-        "YouTube requires verification from this hosting server.",
-        { status: 422 },
-      );
-    if (
-      /failed to load python|cannot open shared object|GLIBC_|permission denied/i.test(
-        err.stderr || "",
-      )
-    )
-      return new Response(
-        "The hosting runtime cannot launch the download tool.",
-        { status: 503 },
-      );
     if (
       err.code === "EACCES" ||
       (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))
