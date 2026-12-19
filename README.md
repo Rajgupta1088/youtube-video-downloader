@@ -1,4 +1,4 @@
-# Clipnest
+﻿# Clipnest
 
 Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. The YouTube MP4 endpoint handles authorized public recordings separately from the upload queue. The project does not request social passwords, cookies or browser sessions.
 
@@ -37,4 +37,4 @@ See [deployment](docs/deployment.md), [API](docs/api.md) and [testing](docs/test
 
 For the YouTube-only configuration select Next.js, Node 24, repository root, npm ci (including optional dependencies), npm run build and npm start. Set SITE_URL to the exact HTTPS origin. Leave REDIS_URL and DATABASE_URL unset. Saved jobs, uploads, conversion tools and dashboard operations require the full stack described above.
 
-The Linux x64 build downloads a checksum-verified yt-dlp executable and copies FFmpeg into .next/server/download-tools. The runtime must preserve this directory, allow child processes and have executable temporary storage. The MP4 route runs on demand and accepts a single video ID. It limits downloads to one at a time per process, 720p, 30 minutes, 32 MiB final output and 90 seconds processing. Apply ingress rate limits before opening to public traffic. Host or source restrictions can still block downloads.
+The Linux x64 build downloads a checksum-verified yt-dlp executable and copies FFmpeg into download-tools. The runtime must preserve this directory, allow child processes and have executable temporary storage. The MP4 route runs on demand and accepts a single video ID. It limits downloads to one at a time per process, 720p, 30 minutes, 32 MiB final output and 90 seconds processing. Apply ingress rate limits before opening to public traffic. Host or source restrictions can still block downloads.

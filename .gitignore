@@ -8,3 +8,4 @@ node_modules/
 !.env.example
 *.tsbuildinfo
 .local/
+download-tools/

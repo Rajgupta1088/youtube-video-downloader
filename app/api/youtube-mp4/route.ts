@@ -1,3 +1,4 @@
+import { installTools } from "../../../scripts/install-downloader.mjs";
 import { validOrigin } from "../../../lib/origin";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -6,6 +7,26 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
 const run = promisify(execFile);
+let toolCache: Promise<string> | undefined;
+async function prepareTools() {
+  const path = resolve("download-tools");
+  if (
+    await stat(join(path, "yt-dlp")).then(
+      () => true,
+      () => false,
+    )
+  )
+    return path;
+  const cache = await mkdtemp(join(tmpdir(), "clip-tools-"));
+  try {
+    await installTools(cache);
+    return cache;
+  } catch (error) {
+    await rm(cache, { recursive: true, force: true });
+    toolCache = undefined;
+    throw error;
+  }
+}
 let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
@@ -25,14 +46,19 @@ export async function POST(req: Request) {
   try {
     dir = await mkdtemp(join(tmpdir(), "clip-"));
     const windows = process.platform === "win32";
-    const binary = resolve(
-      windows
-        ? ".venv/Scripts/yt-dlp.exe"
-        : ".next/server/download-tools/yt-dlp",
-    );
-    const ffmpeg = resolve(
-      windows ? ".tools/ffmpeg.exe" : ".next/server/download-tools/ffmpeg",
-    );
+    const tools = windows
+      ? ""
+      : await (toolCache ??= prepareTools()).catch(() => "");
+    if (!windows && !tools)
+      return new Response("Server could not provision the download tools.", {
+        status: 503,
+      });
+    const binary = windows
+      ? resolve(".venv/Scripts/yt-dlp.exe")
+      : join(tools, "yt-dlp");
+    const ffmpeg = windows
+      ? resolve(".tools/ffmpeg.exe")
+      : join(tools, "ffmpeg");
     if (!windows) {
       for (const tool of [binary, ffmpeg]) {
         const info = await stat(tool);

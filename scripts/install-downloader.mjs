@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile, copyFile, chmod } from "node:fs/promises";
 
-if (process.platform === "linux") {
+export async function installTools(directory) {
   if (process.arch !== "x64") throw Error("Downloader requires Linux x64");
   const response = await fetch(
     "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux",
@@ -15,12 +15,12 @@ if (process.platform === "linux") {
     "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a"
   )
     throw Error("Invalid downloader checksum");
-  await mkdir(".next/server/download-tools", { recursive: true });
-  await writeFile(".next/server/download-tools/yt-dlp", bytes);
+  await mkdir(directory, { recursive: true });
+  await writeFile(directory + "/yt-dlp", bytes);
   await copyFile(
     "node_modules/@ffmpeg-installer/linux-x64/ffmpeg",
-    ".next/server/download-tools/ffmpeg",
+    directory + "/ffmpeg",
   );
   for (const name of ["yt-dlp", "ffmpeg"])
-    await chmod(".next/server/download-tools/" + name, 0o755);
+    await chmod(directory + "/" + name, 0o755);
 }
