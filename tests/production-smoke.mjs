@@ -15,7 +15,7 @@ try{
   ready=await fetch(origin+"/api/health").then(r=>r.ok).catch(()=>false);
  }
  assert.ok(ready);
- const result=await fetch(origin+"/api/youtube-mp4",{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify({url:"https://youtu.be/abcdefghijk",action:"inspect"})});
+ const result=await fetch(origin+"/api/youtube-mp4",{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify({url:"https://www.instagram.com/p/abcdefghijk/",action:"inspect"})});
  assert.equal(result.status,403);
  assert.equal(result.headers.get("x-error-code"),"SOURCE_UNAUTHORIZED");
  const session=await fetch(origin+"/api/session",{method:"POST",body:new FormData(),headers:{origin,"x-clip":"1"}});

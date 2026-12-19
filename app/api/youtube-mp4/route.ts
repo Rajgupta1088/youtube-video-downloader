@@ -1,7 +1,7 @@
 import { relay, workerAuthorized } from "../../../lib/processor.mjs";
 import { createInspectionGate } from "../../../lib/inspection-gate.mjs";
 import { classify } from "../../../lib/failures.mjs";
-import {permitted} from "../../../lib/permission.mjs";
+import {downloadAllowed} from "../../../lib/permission.mjs";
 import {maxBytes,setting} from "../../../lib/delivery.mjs";
 const maxSeconds=setting("MAX_VIDEO_DURATION_SECONDS",3600,3600);
 import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
@@ -154,7 +154,7 @@ async function processMedia(req: Request) {
   const id = link.id;
   const listed =
     inspect && link.site === "YouTube" ? await listedExports(id) : [];
-  if(!listed.length && !permitted(link.site,id)){
+  if(!listed.length && !downloadAllowed(link.site,id)){
     return new Response("This item is not approved for link downloads. Upload your own authorized export instead.",
       {status:403,headers:{...noStore,"X-Error-Code":"SOURCE_UNAUTHORIZED"}});
   }

@@ -6,7 +6,7 @@ Clipnest is a self-hosted Next.js media workspace. The app accepts authorized fi
 
 Use [Architecture](ARCHITECTURE.md), [API](API.md), [Storage](STORAGE.md), [Worker](WORKER.md), [Security](SECURITY.md), [Testing](TESTING.md) and [Deployment](DEPLOYMENT.md) for current configuration. See [Verification and change report](REPORT.md) for remaining release gates.
 
-Start with Direct file links and upload a file you own. Open My files to preview, download, issue a temporary link or revoke it. Studio files use the queue. Only explicitly approved items can use external extraction. Set AUTHORIZED_MEDIA_IDS on both app and processor. Unlisted items now receive a permission error. Enable this only with platform and content authorization.
+Start with Direct file links and upload a file you own. Open My files to preview, download, issue a temporary link or revoke it. Studio files use the queue. Public YouTube downloads do not require per-video registration. For other providers set AUTHORIZED_MEDIA_IDS on both app and processor. Only save media you own or have permission to download.
 
 Use Node 24. A clean install needs npm ci, npm run generate and the existing PostgreSQL migrations. The Windows services are instance-specific. Read the deployment guide before restarting anything.
 

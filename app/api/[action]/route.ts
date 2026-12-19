@@ -16,7 +16,7 @@ import JSZip from "jszip";
 import { issue } from "../../../lib/job-links";
 import { mediaLink,choices } from "../../../lib/media-link.mjs";
 import { isVariant } from "../../../lib/describe-media.mjs";
-import { permitted } from "../../../lib/permission.mjs";
+import { downloadAllowed } from "../../../lib/permission.mjs";
 
 const fail = (error: string, status = 400) =>
   NextResponse.json({ error }, { status });
@@ -328,7 +328,7 @@ async function handle(req: NextRequest) {
   if(value("tool")==="approved-source"){
     const source=mediaLink(value("url")),mode=value("mode");
     if(process.env.QUEUE_SOURCE_JOBS!=="1"||source?.site!=="YouTube"||
-       !permitted(source.site,source.id)) return fail("Source not authorized.",403);
+       !downloadAllowed(source.site,source.id)) return fail("Source not authorized.",403);
     if(!choices.includes(mode)&&!isVariant(mode))return fail("Unsupported format.",422);
     if(await redis.exists("source:YouTube:cooldown"))
       return fail("Source rate limited. Wait before submitting another job.",429);
