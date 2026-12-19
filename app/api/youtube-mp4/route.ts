@@ -1,4 +1,5 @@
 import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
+import { nodeYoutube } from "../../../lib/node-youtube.mjs";
 import { publish, listedExports } from "../../../lib/downloads";
 import {
   mediaLink,
@@ -55,7 +56,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 14 },
+    { version: 15 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -267,22 +268,33 @@ async function processMedia(req: Request) {
       "node:" + process.execPath,
       ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
     ];
+    const node = link.site === "YouTube" && (inspect || mode !== "mp3")
+      ? await nodeYoutube({
+          id, mode, inspect, merge, dir, signal: req.signal,
+          mux: () => run(ffmpeg, [
+            "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
+            "-i", "video.mp4", "-protocol_whitelist", "file", "-i", "audio.m4a",
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "clip.mp4",
+          ], { ...options, timeout: 20000 }),
+        })
+      : null;
+    const engine = node?.engine ?? "yt-dlp";
     if (inspect) {
-      const stdout = await run(
+      const info = node?.info ?? describeMedia(JSON.parse(await run(
         binary,
         [...common, "--skip-download", "--dump-single-json", source],
         { ...options, timeout: 45000 },
-      );
-      const info = describeMedia(JSON.parse(stdout), merge);
+      )), merge);
       if (!info)
         return new Response("Choose a recorded video up to 60 minutes.", {
           status: 422,
         });
       if (cache.size >= 80) cache.delete(cache.keys().next().value!);
-      cache.set(link.url, { info, until: Date.now() + 120000 });
-      return Response.json({ ...info, listed }, { headers: noStore });
+      const details = { ...info, engine };
+      cache.set(link.url, { info: details, until: Date.now() + 120000 });
+      return Response.json({ ...details, listed }, { headers: noStore });
     }
-    await run(
+    if (!node) await run(
       binary,
       [
         ...common,
@@ -319,7 +331,11 @@ async function processMedia(req: Request) {
       );
     if (size > 128 * 1024 * 1024)
       return new Response("Choose a video under 128 MiB.", { status: 413 });
-    if (payload.delivery === "link") return await publish(file, id + "." + ext);
+    if (payload.delivery === "link") {
+      const ticket = await publish(file, id + "." + ext);
+      ticket.headers.set("X-Download-Engine", engine);
+      return ticket;
+    }
     const folder = dir;
     const stream = createReadStream(file);
     stream.once(
@@ -333,6 +349,7 @@ async function processMedia(req: Request) {
       headers: {
         "Content-Type": ext === "mp3" ? "audio/mpeg" : "video/mp4",
         "Content-Length": String(size),
+        "X-Download-Engine": engine,
         "Cache-Control": "private, no-store",
         "Content-Disposition": 'attachment; filename="' + id + "." + ext + '"',
       },

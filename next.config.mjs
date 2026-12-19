@@ -6,6 +6,8 @@ export default {
     ],
   },
   serverExternalPackages: [
+    "@distube/ytdl-core",
+    "youtubei.js",
     "bullmq",
     "ioredis",
     "@prisma/client",

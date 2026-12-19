@@ -25,6 +25,7 @@
   "homepage": "https://github.com/Rajgupta1088/youtube-video-downloader#readme",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1194.0",
+    "@distube/ytdl-core": "^5.2.3",
     "@fontsource-variable/inter": "^5.3.2",
     "@prisma/client": "^6.19.3",
     "@tailwindcss/postcss": "^4.3.5",
@@ -40,7 +41,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "simple-icons": "^16.41.0",
-    "tailwindcss": "^4.3.5"
+    "tailwindcss": "^4.3.5",
+    "youtubei.js": "^18.3.0"
   },
   "private": true,
   "overrides": {
