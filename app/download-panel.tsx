@@ -5,7 +5,6 @@ import {
   Check,
   Clipboard,
   Link2,
-  Music2,
   LoaderCircle,
   X,
   ExternalLink,
@@ -15,18 +14,50 @@ import {
 import { mediaLink, choices } from "../lib/media-link.mjs";
 import { locales } from "../lib/copy";
 
+type Ticket = {
+  path: string;
+  name: string;
+  size: number;
+  expires: number;
+  height?: number;
+};
+type Variant = {
+  mode: string;
+  label: string;
+  height: number | null;
+  bytes: number | null;
+  exact: boolean;
+  silent: boolean;
+};
+type Info = {
+  title: string;
+  author: string;
+  duration?: number;
+  rows: Variant[];
+  listed: Ticket[];
+  notice?: string;
+};
+function sizeLabel(n: number) {
+  return n < 1048576
+    ? (n / 1024).toFixed(1) + " KiB"
+    : (n / 1048576).toFixed(2) + " MiB";
+}
+function durationLabel(n: number) {
+  const secs = Math.round(n);
+  return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+}
 export function DownloadPanel({ lang }: { lang: string }) {
   const [url, update] = useState("");
   const [mode, choose] = useState("720");
   const [busy, loading] = useState(false);
   const [error, fail] = useState("");
   const [handoff, offer] = useState(false);
-  const [ready, setReady] = useState<{
-    path: string;
-    name: string;
-    size: number;
-    expires: number;
-  } | null>(null);
+  const [ready, setReady] = useState<Ticket | null>(null);
+  const [files, setFiles] = useState<Record<string, Ticket>>({});
+  const [info, setInfo] = useState<Info | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [refresh, scan] = useState(0);
+  const [listPublic, setPublic] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [transferError, setTransferError] = useState("");
   const [confirmed, confirmShare] = useState(false);
@@ -42,13 +73,19 @@ export function DownloadPanel({ lang }: { lang: string }) {
     try {
       const response = await fetch("/api/share", {
         method: "POST",
-        headers: { "x-share-confirmed": "yes" },
+        headers: {
+          "x-share-confirmed": "yes",
+          ...(listPublic && link?.site === "YouTube"
+            ? { "x-list-youtube": String(ready.height || 0) }
+            : {}),
+        },
         body: ready.path.split("request=")[1],
       });
       if (!response.ok)
         throw Error((await response.text()).slice(0, 140) || "Sharing failed.");
       const shared = await response.json();
       setReady(shared);
+      setFiles((prev) => ({ ...prev, [mode]: shared }));
       setCopied(false);
     } catch (e) {
       setTransferError(e instanceof Error ? e.message : "Upload failed.");
@@ -71,6 +108,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
     fail("");
     offer(false);
     setReady(null);
+    setPublic(false);
     confirmShare(false);
     setTransferError("");
     setCopied(false);
@@ -87,8 +125,69 @@ export function DownloadPanel({ lang }: { lang: string }) {
     }
     return () => current.current?.abort();
   }, []);
+  const source = link?.url;
+  useEffect(() => {
+    setInfo(null);
+    setChecking(!!source);
+    setFiles({});
+    reset();
+    if (!source) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch("/api/youtube-mp4", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: source, action: "inspect" }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const message = await res.text();
+          throw Error(
+            message.includes("<")
+              ? "Could not read this video."
+              : message.slice(0, 200),
+          );
+        }
+        const data: Info = await res.json();
+        if (ctrl.signal.aborted) return;
+        setInfo(data);
+        if (!data.rows.length && !data.listed.length) {
+          fail(data.notice || "No compatible media formats were found.");
+          offer(location.protocol === "https:");
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          fail(
+            err instanceof Error ? err.message : "Could not inspect this link.",
+          );
+          offer(location.protocol === "https:");
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setChecking(false);
+      }
+    }, 650);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [source, refresh]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (checking || busy) return;
+    if (info?.rows.length || info?.listed.length) return;
+    if (link) {
+      scan((n) => n + 1);
+      return;
+    }
+    await prepare(mode);
+  }
+  const [progress, setProgress] = useState("");
+  async function prepare(
+    selected: string,
+    height?: number | null,
+    all = false,
+  ) {
     if (busy) return;
     reset();
     if (!link) {
@@ -97,42 +196,88 @@ export function DownloadPanel({ lang }: { lang: string }) {
       );
       return;
     }
+    const jobs = all
+      ? (info?.rows || []).filter(
+          (row) =>
+            !(row.exact && row.bytes && row.bytes > 134217728) &&
+            !(files[row.mode]?.expires > Date.now()),
+        )
+      : [{ mode: selected, height }];
+    if (!jobs.length) return;
     const controller = new AbortController();
     current.current = controller;
     loading(true);
+    const skipped: string[] = [];
     try {
-      const response = await fetch("/api/youtube-mp4", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: link.url, mode, delivery: "link" }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        offer(
-          location.protocol === "https:" &&
-            [422, 503, 504].includes(response.status),
-        );
-        const message = await response.text();
-        throw Error(
-          message.length < 250 && !message.includes("<")
-            ? message
-            : "The server could not finish this download. Try a shorter video.",
-        );
+      let nextTime = 0;
+      for (const [index, job] of jobs.entries()) {
+        const selected = job.mode;
+        const height = job.height;
+        choose(selected);
+        setProgress(all ? index + 1 + " of " + jobs.length : "");
+        while (Date.now() < nextTime && !controller.signal.aborted)
+          await new Promise((r) => setTimeout(r, 200));
+        controller.signal.throwIfAborted();
+        nextTime = Date.now() + 5400;
+        try {
+          const response = await fetch("/api/youtube-mp4", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: link.url,
+              mode: selected,
+              delivery: "link",
+            }),
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            offer(
+              location.protocol === "https:" &&
+                [422, 503, 504].includes(response.status),
+            );
+            const message = await response.text();
+            throw Error(
+              message.length < 250 && !message.includes("<")
+                ? message
+                : "The server could not finish this download. Try a shorter video.",
+            );
+          }
+          const result = await response.json();
+          if (!/^\/api\/download\?request=[a-f0-9]{48}$/.test(result.path))
+            throw Error("Invalid download link.");
+          const ticket = { ...result, height: height || 0 };
+          setFiles((prev) => ({ ...prev, [selected]: ticket }));
+
+          if (!all) setReady(ticket);
+        } catch (error) {
+          if (!all || controller.signal.aborted) throw error;
+          skipped.push(
+            selected === "mp3" ? "MP3" : height ? height + "p" : "MP4",
+          );
+          if (
+            error instanceof Error &&
+            /verification|restricted|busy|storage/.test(error.message)
+          )
+            throw error;
+        }
       }
-      const result = await response.json();
-      if (!/^\/api\/download\?request=[a-f0-9]{48}$/.test(result.path))
-        throw Error("Invalid download link.");
-      setReady(result);
+      if (skipped.length)
+        fail(
+          "Not available: " +
+            skipped.join(", ") +
+            ". Try individual formats for details.",
+        );
     } catch (err) {
       fail(
         controller.signal.aborted
-          ? "Download cancelled."
+          ? "Processing cancelled."
           : err instanceof Error
             ? err.message
-            : "Could not start the download.",
+            : "Could not prepare the download.",
       );
     } finally {
       loading(false);
+      setProgress("");
       current.current = null;
     }
   }
@@ -184,55 +329,154 @@ export function DownloadPanel({ lang }: { lang: string }) {
           )}
         </button>
       </div>
-      <div className="deckrow">
-        <div role="group" aria-label="Output format" className="formats">
-          {choices.map((m, i) => (
-            <button
-              type="button"
-              disabled={busy}
-              key={m}
-              aria-pressed={mode === m}
-              onClick={() => {
-                choose(m);
-                reset();
-              }}
-            >
-              {m === "mp3" ? (
-                <Music2 size={17} />
-              ) : i === 0 ? (
-                <Film size={17} />
-              ) : null}
-              {["720p", "1080p", "4K", "MP3"][i]}
-            </button>
-          ))}
+      {checking ? (
+        <div className="scanline" role="status">
+          <LoaderCircle className="animate-spin" size={19} />
+          Checking video and available formats...
         </div>
-        <button className="saveclip" type="submit" disabled={busy}>
-          {busy ? (
-            <>
-              <LoaderCircle className="animate-spin" size={19} />
-              Preparing…
-            </>
-          ) : (
-            <>
-              <ArrowDownToLine size={20} />
-              {t[6]} {audio ? "MP3" : "MP4"}
-            </>
+      ) : null}
+      {info && link && (
+        <section className="mediaInfo">
+          <div className="mediaTitle">
+            {link.site === "YouTube" && (
+              <img
+                alt=""
+                src={"https://i.ytimg.com/vi/" + link.id + "/hqdefault.jpg"}
+                referrerPolicy="no-referrer"
+              />
+            )}
+            <div>
+              <h3>{info.title || link.site}</h3>
+              <small>
+                {[
+                  info.author,
+                  info.duration ? durationLabel(info.duration) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" / ")}
+              </small>
+            </div>
+          </div>
+          {!!info.listed.length && <h4>Owner-approved downloads</h4>}
+          {info.listed.map((item) => (
+            <div className="mediaRow" key={item.path}>
+              <strong>
+                {item.name.endsWith(".mp3") ? "MP3" : "MP4"}{" "}
+                {item.height ? item.height + "p" : ""}
+              </strong>
+              <span>
+                {sizeLabel(item.size)}
+                <small>{item.size.toLocaleString()} bytes</small>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  reset();
+                  choose(item.name.endsWith(".mp3") ? "mp3" : "720");
+                  setReady(item);
+                }}
+              >
+                View link
+              </button>
+            </div>
+          ))}
+          {info.rows.length > 1 && (
+            <div className="allSizes">
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  info.rows.every(
+                    (r) =>
+                      files[r.mode]?.expires > Date.now() ||
+                      !!(r.exact && r.bytes && r.bytes > 134217728),
+                  )
+                }
+                onClick={() => void prepare(mode, 0, true)}
+              >
+                Prepare all links
+              </button>
+              <small>
+                Processes each format for exact sizes. May take several minutes.
+                Links last one hour.
+              </small>
+            </div>
           )}
+          {info.rows.length > 0 && <h4>Available formats</h4>}
+          {info.rows.map((row) => {
+            const f = files[row.mode];
+            const made = f && f.expires > Date.now() ? f : null;
+            const bytes = made?.size ?? row.bytes;
+            const exact = !!made || row.exact;
+            const large = !made && row.exact && !!bytes && bytes > 134217728;
+            return (
+              <div key={row.mode} className="mediaRow">
+                <strong>
+                  {row.mode === "mp3" ? "MP3" : "MP4"}{" "}
+                  <small>
+                    {row.label}
+                    {row.silent ? " / silent" : ""}
+                  </small>
+                </strong>
+                <span>
+                  {bytes
+                    ? (exact ? "" : "~ ") + sizeLabel(bytes)
+                    : "Size pending"}
+                  <small>
+                    {bytes && exact
+                      ? bytes.toLocaleString() + " bytes"
+                      : bytes
+                        ? "Estimated"
+                        : "After processing"}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  disabled={busy || large}
+                  onClick={() => {
+                    if (made) {
+                      reset();
+                      choose(row.mode);
+                      setReady(made);
+                    } else void prepare(row.mode, row.height);
+                  }}
+                >
+                  {large
+                    ? "Over limit"
+                    : busy && mode === row.mode
+                      ? "Preparing..."
+                      : made
+                        ? "View link"
+                        : t[6]}
+                </button>
+              </div>
+            );
+          })}
+        </section>
+      )}
+      {!checking && !info && !error && (
+        <button type="submit" className="saveclip scanbutton" disabled={busy}>
+          <Film size={18} />
+          {hi ? "Formats dekhein" : "Check formats"}
         </button>
-      </div>
+      )}
+      {link && !checking && (error || info) && (
+        <button
+          type="button"
+          className="rescan"
+          disabled={busy}
+          onClick={() => scan((n) => n + 1)}
+        >
+          Refresh formats
+        </button>
+      )}
       <div className="deckmeta">
-        <span>
-          {audio
-            ? "MP3 · 192 kbps"
-            : mode === "720"
-              ? "MP4 · Up to 720p"
-              : "MP4 · " + mode + "p when available"}
-        </span>
-        <span>30 min max · 128 MiB</span>
+        <span>MP4 / MP3</span>
+        <span>30 min max / 128 MiB</span>
       </div>
       {busy && (
         <div role="status" className="deckstatus">
-          Processing {link?.site} media{" "}
+          Processing {link?.site} media {progress}{" "}
           <button type="button" onClick={() => current.current?.abort()}>
             Cancel
           </button>
@@ -311,7 +555,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
               <div>
                 <strong>{ready.name}</strong>
                 <p>
-                  {link.site} / {(ready.size / 1048576).toFixed(1)} MiB
+                  {link.site} / {sizeLabel(ready.size)} /{" "}
+                  {ready.size.toLocaleString()} bytes
                 </p>
               </div>
             </div>
@@ -331,6 +576,18 @@ export function DownloadPanel({ lang }: { lang: string }) {
                   I have permission to upload this file to Clipnest and share it
                   for one hour. Anyone with the link can download it.
                 </label>
+                {link.site === "YouTube" && (
+                  <label className="listingConsent">
+                    <input
+                      type="checkbox"
+                      checked={listPublic}
+                      disabled={sharing}
+                      onChange={(e) => setPublic(e.target.checked)}
+                    />{" "}
+                    Also list this file publicly for one hour when visitors
+                    paste this YouTube URL.
+                  </label>
+                )}
                 <button
                   type="button"
                   className="copyClip"

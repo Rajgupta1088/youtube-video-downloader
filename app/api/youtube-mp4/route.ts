@@ -1,4 +1,5 @@
-import { publish } from "../../../lib/downloads";
+import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
+import { publish, listedExports } from "../../../lib/downloads";
 import {
   mediaLink,
   choices,
@@ -16,14 +17,14 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
 function run(binary: string, args: string[], options: ExecFileOptions) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     execFile(
       binary,
       args,
-      { ...options, encoding: "utf8" },
+      { ...options, maxBuffer: 12 * 1024 * 1024, encoding: "utf8" },
       (error, _stdout, stderr) => {
         if (error) reject(Object.assign(error, { stderr }));
-        else resolve();
+        else resolve(_stdout);
       },
     );
   });
@@ -53,10 +54,35 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 11 },
+    { version: 12 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+type Media = NonNullable<ReturnType<typeof describeMedia>>;
+const cache = new Map<string, { info: Media; until: number }>();
+const noStore = { "Cache-Control": "private,no-store" };
+async function youtubePreview(url: string) {
+  try {
+    const response = await fetch(
+      "https://www.youtube.com/oembed?format=json&url=" +
+        encodeURIComponent(url),
+      {
+        redirect: "error",
+        signal: AbortSignal.timeout(4500),
+        cache: "no-store",
+      },
+    );
+    if (response.ok) {
+      const data = await response.json();
+      return {
+        title: String(data.title || "").slice(0, 200),
+        author: String(data.author_name || "").slice(0, 160),
+      };
+    }
+  } catch {}
+  return { title: "YouTube", author: "" };
+}
+let inspecting = false;
 let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
@@ -76,18 +102,32 @@ export async function POST(req: Request) {
   }
   const link = mediaLink(payload?.url);
   const mode = payload?.mode;
-  if (!link || !choices.includes(mode))
+  const inspect = payload?.action === "inspect";
+  if (!link || (!inspect && !choices.includes(mode) && !isVariant(mode)))
     return new Response("Use a supported public video link and format.", {
       status: 400,
     });
   const ext = mode === "mp3" ? "mp3" : "mp4";
   const id = link.id;
-  if (active || Date.now() < nextStart)
+  const listed =
+    inspect && link.site === "YouTube" ? await listedExports(id) : [];
+  const cached = cache.get(link.url);
+  if (inspect && cached && cached.until > Date.now())
+    return Response.json({ ...cached.info, listed }, { headers: noStore });
+  if (inspect && listed.length)
+    return Response.json(
+      { ...(await youtubePreview(link.url)), rows: [], listed },
+      { headers: noStore },
+    );
+  if (inspect ? inspecting : active || Date.now() < nextStart)
     return new Response("Downloader busy. Try again in a few seconds.", {
       status: 429,
     });
-  active = true;
-  nextStart = Date.now() + 5000;
+  if (inspect) inspecting = true;
+  else {
+    active = true;
+    nextStart = Date.now() + 5000;
+  }
   let dir;
   try {
     dir = await mkdtemp(join(tmpdir(), "clip-"));
@@ -138,19 +178,21 @@ export async function POST(req: Request) {
       const startup = await run(binary, ["--version"], {
         ...options,
         timeout: 10000,
-      }).catch((error) => {
-        const reason = String(error.stderr || error.message);
-        console.error("Downloader startup failed", reason.slice(-500));
-        return /GLIBC_[\d.]+.*not found/.test(reason)
-          ? "Incompatible Linux system library."
-          : /failed to map|operation not permitted|permission denied/i.test(
-                reason,
-              )
-            ? "Hosting denied loading the bundled runtime libraries."
-            : /No such file or directory|not found/i.test(reason)
-              ? "A required Linux runtime library is missing."
-              : "The bundled downloader failed its startup check.";
-      });
+      })
+        .then(() => null)
+        .catch((error) => {
+          const reason = String(error.stderr || error.message);
+          console.error("Downloader startup failed", reason.slice(-500));
+          return /GLIBC_[\d.]+.*not found/.test(reason)
+            ? "Incompatible Linux system library."
+            : /failed to map|operation not permitted|permission denied/i.test(
+                  reason,
+                )
+              ? "Hosting denied loading the bundled runtime libraries."
+              : /No such file or directory|not found/i.test(reason)
+                ? "A required Linux runtime library is missing."
+                : "The bundled downloader failed its startup check.";
+        });
       if (typeof startup === "string")
         return new Response(startup, { status: 503 });
     }
@@ -175,32 +217,50 @@ export async function POST(req: Request) {
         if (!("short" in target)) break;
       }
     }
+    const common = [
+      "--ignore-config",
+      "--no-cache-dir",
+      "--no-playlist",
+      "--playlist-end",
+      "1",
+      "--no-plugin-dirs",
+      "--use-extractors",
+      "youtube,instagram,facebook,facebook:reel,facebookredirecturl,tiktok,vm.tiktok",
+      "--quiet",
+      "--no-progress",
+      "--socket-timeout",
+      "12",
+      "--retries",
+      "1",
+      "--extractor-retries",
+      "1",
+      "--match-filter",
+      "!is_live & duration <=? 1800",
+      "--max-filesize",
+      "128M",
+      "--js-runtimes",
+      "node:" + process.execPath,
+      ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
+    ];
+    if (inspect) {
+      const stdout = await run(
+        binary,
+        [...common, "--skip-download", "--dump-single-json", source],
+        { ...options, timeout: 45000 },
+      );
+      const info = describeMedia(JSON.parse(stdout), merge);
+      if (!info)
+        return new Response("Choose a recorded video under 30 minutes.", {
+          status: 422,
+        });
+      if (cache.size >= 80) cache.delete(cache.keys().next().value!);
+      cache.set(link.url, { info, until: Date.now() + 120000 });
+      return Response.json({ ...info, listed }, { headers: noStore });
+    }
     await run(
       binary,
       [
-        "--ignore-config",
-        "--no-cache-dir",
-        "--no-playlist",
-        "--playlist-end",
-        "1",
-        "--no-plugin-dirs",
-        "--use-extractors",
-        "youtube,instagram,facebook,facebook:reel,facebookredirecturl,tiktok,vm.tiktok",
-        "--quiet",
-        "--no-progress",
-        "--socket-timeout",
-        "12",
-        "--retries",
-        "1",
-        "--extractor-retries",
-        "1",
-        "--match-filter",
-        "!is_live & duration <=? 1800",
-        "--max-filesize",
-        "128M",
-        "--js-runtimes",
-        "node:" + process.execPath,
-        ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
+        ...common,
         ...formatArgs(mode, merge),
         "-o",
         mode === "mp3" ? "source.media" : "clip.%(ext)s",
@@ -265,6 +325,24 @@ export async function POST(req: Request) {
       err.killed,
       detail.replace(/https?:\/\/\S+/g, "[url]").slice(-900),
     );
+    if (inspect && link.site === "YouTube" && !req.signal.aborted) {
+      const preview = await youtubePreview(link.url);
+      const restricted =
+        /bot|sign.in|verification|login required|HTTP Error (403|429)/i.test(
+          detail,
+        );
+      return Response.json(
+        {
+          ...preview,
+          listed,
+          rows: [],
+          notice: restricted
+            ? "YouTube requires verification or has restricted access from this server."
+            : "YouTube formats could not be verified. Try another public video.",
+        },
+        { headers: noStore },
+      );
+    }
     const reasons: [RegExp, string][] = [
       [
         /bot|sign.in|login required/i,
@@ -355,7 +433,8 @@ export async function POST(req: Request) {
       { status: 422 },
     );
   } finally {
-    active = false;
+    if (inspect) inspecting = false;
+    else active = false;
     if (dir)
       await rm(dir, { recursive: true, force: true }).catch(() =>
         console.error("Temporary file cleanup failed"),

@@ -44,3 +44,10 @@ The Linux x64 build downloads a checksum-verified yt-dlp executable and copies F
 Choose Download Now or Copy link after processing. The browser requests a random one-hour link. Anyone with the URL can download the file. Files are stored in temporary storage with a 512 MiB budget per instance. A restart, migration or temporary storage reset may invalidate links early. Use shared storage before scaling to multiple instances.
 
 On the paired Windows installation open http://127.0.0.1:3200 and choose Create share link after confirming permission. The local server reads an existing Clipnest ticket and signs the upload for the configured host. Only the public verification key is in lib/share-config.ts. Keep .local/share-private.pem private and out of deployments. To revoke pairing, replace the public key and redeploy. Other installations need their own matching key pair and host configuration.
+## Format discovery
+
+POST /api/youtube-mp4 with a same-origin JSON body containing url and action set to inspect. The response includes title, author, duration when supplied, format rows, and any active owner-approved listings. Standard YouTube oEmbed provides a title fallback only. A preview does not imply a downloadable stream. Source metadata is cached in memory for up to two minutes.
+
+Submit a returned mode with the same url and delivery set to link. Each successful preparation creates its own expiring ticket. Estimated sizes are approximate until the server has merged or converted the streams. Prepare all links runs sequentially within the same limits as individual downloads. Keep the tab open. The server does not obtain private videos or use viewer login sessions.
+
+Only the paired owner can opt into public lookup of an authorized YouTube export by its video ID. The additional listing checkbox starts unchecked. Public lookup lasts only until that share expires. Ordinary shared tickets remain unlisted. Independent providers, external accounts, or paid subscriptions are not configured.

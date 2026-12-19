@@ -11,10 +11,10 @@ const used = new Set<string>();
 export async function POST(req: Request) {
   const proof = req.headers.get("x-clip-proof") || "";
   const signature = req.headers.get("x-clip-signature") || "";
-  const [stamp, name, length, digest, nonce] = proof.split(":");
+  const [stamp, name, length, digest, nonce, height] = proof.split(":");
   if (
     req.headers.get("host") !== new URL(host).host ||
-    !/^\d{13}:[\w-]{1,60}\.(mp4|mp3):\d{1,9}:[a-f0-9]{64}:[a-f0-9]{32}$/.test(
+    !/^\d{13}:[\w-]{1,60}\.(mp4|mp3):\d{1,9}:[a-f0-9]{64}:[a-f0-9]{32}(?::\d{1,5})?$/.test(
       proof,
     ) ||
     !/^[\w-]{86}$/.test(signature) ||
@@ -57,7 +57,11 @@ export async function POST(req: Request) {
     }
     if (size !== Number(length) || hash.digest("hex") !== digest)
       return new Response(null, { status: 400 });
-    return await publish(file, name);
+    return await publish(
+      file,
+      name,
+      height === undefined ? undefined : Number(height),
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -43,7 +43,11 @@ async function usage() {
   }
   return bytes;
 }
-export async function publish(file: string, name: string) {
+export async function publish(
+  file: string,
+  name: string,
+  listedHeight?: number,
+) {
   if (!/^[\w-]{1,60}\.(mp4|mp3)$/.test(name)) throw Error("Invalid filename");
   const size = (await stat(file)).size;
   if (
@@ -62,7 +66,7 @@ export async function publish(file: string, name: string) {
     await rename(file, join(folder, "media"));
     await writeFile(
       join(folder, "info"),
-      JSON.stringify({ name, expires, size }),
+      JSON.stringify({ name, expires, size, listedHeight }),
     );
   } catch (error) {
     await remove(folder);
@@ -132,4 +136,40 @@ export async function serve(req: Request) {
   } catch {
     return missing();
   }
+}
+
+// Only the paired uploader may opt a YouTube export into lookup by video ID.
+export async function listedExports(id: string) {
+  if (!/^[\w-]{11}$/.test(id)) return [];
+  const entries = await readdir(root).catch(() => [] as string[]);
+  const rows = [];
+  for (const token of entries) {
+    if (!tokenPattern.test(token)) continue;
+    const folder = join(root, token);
+    try {
+      const { name, expires, size, listedHeight } = JSON.parse(
+        await readFile(join(folder, "info"), "utf8"),
+      );
+      if (expires <= Date.now()) {
+        await remove(folder);
+        continue;
+      }
+      if (
+        !Number.isInteger(listedHeight) ||
+        ![id + ".mp4", id + ".mp3"].includes(name)
+      )
+        continue;
+      if ((await stat(join(folder, "media"))).size !== size) continue;
+      rows.push({
+        name,
+        expires,
+        size,
+        height: listedHeight,
+        path: "/api/download?request=" + token,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return rows.sort((a, b) => b.expires - a.expires);
 }

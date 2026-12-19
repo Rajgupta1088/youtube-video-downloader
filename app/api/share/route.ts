@@ -29,13 +29,22 @@ export async function POST(req: Request) {
   const name = local.headers.get("content-disposition")?.split('"')[1];
   const bytes = Buffer.from(await local.arrayBuffer());
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const proof = [
+  let proof = [
     Date.now(),
     name,
     bytes.length,
     digest,
     randomBytes(16).toString("hex"),
   ].join(":");
+  const listing = req.headers.get("x-list-youtube");
+  if (
+    listing !== null &&
+    (!/^\d{1,5}$/.test(listing) ||
+      !name ||
+      !/^[\w-]{11}\.(mp4|mp3)$/.test(name))
+  )
+    return new Response("Invalid listing.", { status: 400 });
+  if (listing !== null) proof += ":" + listing;
   const signature = sign(null, Buffer.from(proof), key).toString("base64url");
   try {
     const result = await fetch(host + "/api/download", {
