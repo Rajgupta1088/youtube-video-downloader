@@ -1,7 +1,7 @@
 export default {
   outputFileTracingIncludes: {
     "/api/youtube-mp4": [
-      "./download-tools/*",
+      "./download-tools/**/*",
       "./node_modules/@ffmpeg-installer/linux-x64/ffmpeg",
     ],
   },

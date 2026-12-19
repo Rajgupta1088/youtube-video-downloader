@@ -11,7 +11,10 @@ let toolCache: Promise<string> | undefined;
 async function prepareTools() {
   const path = resolve("download-tools");
   if (
-    await stat(join(path, "yt-dlp")).then(
+    await Promise.all([
+      stat(join(path, "yt-dlp")),
+      stat(join(path, "_internal/base_library.zip")),
+    ]).then(
       () => true,
       () => false,
     )
@@ -29,7 +32,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 5 },
+    { version: 6 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -75,6 +78,41 @@ export async function POST(req: Request) {
         if (!(info.mode & 0o100)) await chmod(tool, 0o755);
       }
     }
+    const options = {
+      cwd: dir,
+      timeout: 90000,
+      signal: req.signal,
+      windowsHide: true,
+      env: windows
+        ? process.env
+        : {
+            NODE_ENV: process.env.NODE_ENV,
+            PATH: process.env.PATH,
+            HOME: dir,
+            TMPDIR: dir,
+            LANG: "C.UTF-8",
+          },
+    };
+    if (!windows) {
+      const startup = await run(binary, ["--version"], {
+        ...options,
+        timeout: 10000,
+      }).catch((error) => {
+        const reason = String(error.stderr || error.message);
+        console.error("Downloader startup failed", reason.slice(-500));
+        return /GLIBC_[\d.]+.*not found/.test(reason)
+          ? "Incompatible Linux system library."
+          : /failed to map|operation not permitted|permission denied/i.test(
+                reason,
+              )
+            ? "Hosting denied loading the bundled runtime libraries."
+            : /No such file or directory|not found/i.test(reason)
+              ? "A required Linux runtime library is missing."
+              : "The bundled downloader failed its startup check.";
+      });
+      if (typeof startup === "string")
+        return new Response(startup, { status: 503 });
+    }
     await run(
       binary,
       [
@@ -106,21 +144,7 @@ export async function POST(req: Request) {
         "clip.%(ext)s",
         "https://www.youtube.com/watch?v=" + id,
       ],
-      {
-        cwd: dir,
-        timeout: 90000,
-        signal: req.signal,
-        windowsHide: true,
-        env: windows
-          ? process.env
-          : {
-              NODE_ENV: process.env.NODE_ENV,
-              PATH: process.env.PATH,
-              HOME: dir,
-              TMPDIR: dir,
-              LANG: "C.UTF-8",
-            },
-      },
+      options,
     );
     const file = join(dir, "clip.mp4");
     const size = (await stat(file)).size;
