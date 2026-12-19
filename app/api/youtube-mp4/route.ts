@@ -1,7 +1,7 @@
 import { validOrigin } from "../../../lib/origin";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -9,8 +9,7 @@ const run = promisify(execFile);
 let active = false;
 let nextStart = 0;
 export async function POST(req: Request) {
-  if (!validOrigin(req))
-    return new Response("Invalid origin", { status: 403 });
+  if (!validOrigin(req)) return new Response("Invalid origin", { status: 403 });
   if (Number(req.headers.get("content-length")) !== 11)
     return new Response("Invalid video ID", { status: 400 });
   const id = await req.text();
@@ -27,9 +26,19 @@ export async function POST(req: Request) {
     dir = await mkdtemp(join(tmpdir(), "clip-"));
     const windows = process.platform === "win32";
     const binary = resolve(
-      windows ? ".venv/Scripts/yt-dlp.exe" : ".tools/yt-dlp",
+      windows
+        ? ".venv/Scripts/yt-dlp.exe"
+        : ".next/server/download-tools/yt-dlp",
     );
-    const ffmpeg = resolve(windows ? ".tools/ffmpeg.exe" : ".tools/ffmpeg");
+    const ffmpeg = resolve(
+      windows ? ".tools/ffmpeg.exe" : ".next/server/download-tools/ffmpeg",
+    );
+    if (!windows) {
+      for (const tool of [binary, ffmpeg]) {
+        const info = await stat(tool);
+        if (!(info.mode & 0o100)) await chmod(tool, 0o755);
+      }
+    }
     await run(
       binary,
       [
@@ -90,10 +99,32 @@ export async function POST(req: Request) {
     });
   } catch (err: any) {
     console.error("Download failed", err.code, err.killed);
+    if (
+      err.code === "ENOENT" &&
+      err.syscall === "stat" &&
+      err.path !== join(dir || "", "clip.mp4")
+    )
+      return new Response("Download tools missing from the server build.", {
+        status: 503,
+      });
+    if (err.code === "EACCES" || err.code === "EPERM")
+      return new Response("Server denied execution of the download tools.", {
+        status: 503,
+      });
     if (/confirm you.re not a bot|sign in to confirm/i.test(err.stderr || ""))
-      return new Response("YouTube requires verification from this hosting server.", {status: 422});
-    if (/failed to load python|cannot open shared object|GLIBC_|permission denied/i.test(err.stderr || ""))
-      return new Response("The hosting runtime cannot launch the download tool.", {status: 503});
+      return new Response(
+        "YouTube requires verification from this hosting server.",
+        { status: 422 },
+      );
+    if (
+      /failed to load python|cannot open shared object|GLIBC_|permission denied/i.test(
+        err.stderr || "",
+      )
+    )
+      return new Response(
+        "The hosting runtime cannot launch the download tool.",
+        { status: 503 },
+      );
     if (
       err.code === "EACCES" ||
       (err.code === "ENOENT" && err.syscall?.startsWith("spawn"))

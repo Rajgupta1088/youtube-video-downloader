@@ -15,11 +15,12 @@ if (process.platform === "linux") {
     "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a"
   )
     throw Error("Invalid downloader checksum");
-  await mkdir(".tools", { recursive: true });
-  await writeFile(".tools/yt-dlp", bytes);
+  await mkdir(".next/server/download-tools", { recursive: true });
+  await writeFile(".next/server/download-tools/yt-dlp", bytes);
   await copyFile(
     "node_modules/@ffmpeg-installer/linux-x64/ffmpeg",
-    ".tools/ffmpeg",
+    ".next/server/download-tools/ffmpeg",
   );
-  for (const name of ["yt-dlp", "ffmpeg"]) await chmod(".tools/" + name, 0o755);
+  for (const name of ["yt-dlp", "ffmpeg"])
+    await chmod(".next/server/download-tools/" + name, 0o755);
 }
