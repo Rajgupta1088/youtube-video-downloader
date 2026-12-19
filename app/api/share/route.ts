@@ -12,10 +12,15 @@ export async function POST(req: Request) {
     req.headers.get("x-share-confirmed") !== "yes"
   )
     return new Response(null, { status: 403 });
-  if (Number(req.headers.get("content-length")) > 300)
+  if (
+    !Number(req.headers.get("content-length")) ||
+    Number(req.headers.get("content-length")) > 300
+  )
     return new Response(null, { status: 400 });
   const input = await req.text();
-  const path = /^[a-f0-9]{48}$/.test(input) ? "/api/download?request=" + input : input;
+  const path = /^[a-f0-9]{48}$/.test(input)
+    ? "/api/download?request=" + input
+    : input;
   if (!validDownloadPath(path)) return new Response(null, { status: 400 });
   const key = await readFile(
     /* webpackIgnore: true */ ".local/share-private.pem",
@@ -24,17 +29,22 @@ export async function POST(req: Request) {
     return new Response("Sharing is not configured on this device.", {
       status: 503,
     });
-  const local = await serve(
-    new Request("http://127.0.0.1:3200" + path),
-  );
+  const local = await serve(new Request("http://127.0.0.1:3200" + path));
   if (!local.ok) return local;
   const name = local.headers.get("content-disposition")?.split('"')[1];
-  const bytes = Buffer.from(await local.arrayBuffer());
-  const digest = createHash("sha256").update(bytes).digest("hex");
+  const bytes = Number(local.headers.get("content-length"));
+  const hasher = createHash("sha256");
+  const reader = local.body!.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    hasher.update(value);
+  }
+  const digest = hasher.digest("hex");
   let proof = [
     Date.now(),
     name,
-    bytes.length,
+    bytes,
     digest,
     randomBytes(16).toString("hex"),
   ].join(":");
@@ -49,6 +59,8 @@ export async function POST(req: Request) {
   if (listing !== null) proof += ":" + listing;
   const signature = sign(null, Buffer.from(proof), key).toString("base64url");
   try {
+    const again = await serve(new Request("http://127.0.0.1:3200" + path));
+    if (!again.ok) return again;
     const result = await fetch(host + "/api/download", {
       method: "POST",
       redirect: "error",
@@ -56,10 +68,12 @@ export async function POST(req: Request) {
         "x-clip-proof": proof,
         "x-clip-signature": signature,
         "content-type": "application/octet-stream",
+        "content-length": String(bytes),
       },
-      body: bytes,
+      body: again.body,
+      duplex: "half",
       signal: AbortSignal.timeout(100000),
-    });
+    } as RequestInit);
     if (!result.ok)
       return new Response(
         result.status === 413
@@ -71,7 +85,7 @@ export async function POST(req: Request) {
     if (
       !validDownloadPath(data.path) ||
       data.name !== name ||
-      data.size !== bytes.length
+      data.size !== bytes
     )
       throw Error("Invalid transfer");
     return Response.json(

@@ -5,7 +5,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY package*.json ./
 COPY prisma ./prisma
 RUN npm ci --ignore-scripts && npx prisma generate
-COPY next.config.mjs postcss.config.mjs next-env.d.ts tsconfig.json ./
+COPY next.config.mjs postcss.config.mjs next-env.d.ts tsconfig.json instrumentation.ts ./
 COPY app ./app
 COPY lib ./lib
 COPY scripts ./scripts

@@ -44,6 +44,12 @@ services:
   worker:
     <<: *node
     command: ["node","worker.mjs"]
+    stop_grace_period: 125s
+    healthcheck:
+      test: ["CMD","node","-e","const R=require('ioredis');const r=new R(process.env.REDIS_URL);const q=process.env.QUEUE_NAME||'clipnest';r.ttl(q==='clipnest'?'worker':'worker:'+q).then(t=>process.exit(t>0?0:1))"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
     networks: [default,processing]
     depends_on:
       migrate:

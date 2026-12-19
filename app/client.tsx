@@ -109,6 +109,30 @@ export function Header({ lang, slug }: { lang: string; slug: string }) {
     </header>
   );
 }
+function TemporaryLink({id}:{id:string}){
+  const [ticket,setTicket]=useState<{path:string;expires:number}|null>(null);
+  const [notice,setNotice]=useState("");
+  const [pending,setPending]=useState(false);
+  async function change(remove:boolean){
+    setPending(true);
+    try{
+      const data=await api((remove?"unlink":"link")+"?id="+id,new FormData());
+      setTicket(remove?null:data);
+      setNotice(remove?"Link revoked.":"Anyone with this link can download the file until it expires.");
+    }catch{setNotice("Could not update this link. Check the file and try again.")}
+    finally{setPending(false)}
+  }
+  return <div className="jobLink">
+    <button type="button" disabled={pending} onClick={()=>change(false)}>{ticket?"Replace link":"Get download link"}</button>
+    {ticket&&<>
+      <input readOnly aria-label="Temporary download URL" value={new URL(ticket.path,location.origin).href} onFocus={e=>e.target.select()}/>
+      <button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(new URL(ticket.path,location.origin).href);setNotice("Link copied.")}catch{setNotice("Select the URL and copy it manually.")}}}>Copy link</button>
+      <button type="button" disabled={pending} onClick={()=>change(true)}>Revoke link</button>
+      <small>Link expires {new Date(ticket.expires).toLocaleString()}</small>
+    </>}
+    <small role="status">{notice}</small>
+  </div>
+}
 function human(n: number) {
   return n > 1048576
     ? (n / 1048576).toFixed(1) + " MiB"
@@ -218,7 +242,7 @@ export function Studio({
   async function refresh() {
     setJobs(await api("history"));
   }
-  const pending = jobs.some((j) => ["queued", "processing"].includes(j.status));
+  const pending = jobs.some((j) => ["queued", "processing","uploading"].includes(j.status));
   useEffect(() => {
     setSource(new URLSearchParams(location.search).get("source") || "");
     init()
@@ -712,6 +736,7 @@ export function Studio({
                 {m?.title || j.tool} · {j.platform}
               </strong>
               <span role="status">{j.status}</span>
+              {["processing","uploading"].includes(j.status)&&<progress aria-label={j.status}/>}
               <button
                 aria-label="Cancel or delete"
                 onClick={async () => {
@@ -788,6 +813,7 @@ export function Studio({
                     </>
                   )}
                 </div>
+                <TemporaryLink id={j.id}/>
                 <small>Expires {new Date(j.expires).toLocaleString()}</small>
               </>
             )}

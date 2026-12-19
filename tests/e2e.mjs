@@ -3,13 +3,15 @@ import JSZip from "jszip";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 const base = process.env.SITE_URL;
+if(!base?.startsWith("http://127.0.0.1:"))throw Error("Local fixture only");
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 960 },
     acceptDownloads: true,
   });
-  page.setDefaultTimeout(12000);
+  page.setDefaultTimeout(30000);
+  await page.route("https://i.ytimg.com/**",r=>r.abort());
   page.on("pageerror", (e) => console.log("pageerror", e.message));
   page.on("response", (r) => {
     if (r.url().includes("/api/"))
@@ -17,6 +19,7 @@ try {
   });
   const goto = async (url) => {
     await page.goto(base + url, { waitUntil: "networkidle" });
+    if(url==="/")await page.locator(".advancedMedia > summary").click();
   };
   await goto("/");
   await page.screenshot({ path: ".local/home.png" });
@@ -36,21 +39,45 @@ try {
     );
   await page.locator(".notice").waitFor();
   assert.equal(
-    await page.locator(".search a.primary").getAttribute("href"),
+    await page.locator(".ytcover").getAttribute("href"),
     "https://www.youtube.com/watch?v=YykjpeuMNEk",
   );
   assert.equal(await page.locator(".notice").count(), 1);
-  await page
-    .locator("input[type=url]")
-    .fill(
-      "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
-    );
+  await page.locator(".search input").fill("");
+  await page.locator(".subline button").first().click();
+  await page.locator("input[type=file]").setInputFiles(".local/sample.mp4");
   await page.locator("input[name=rights]").check();
-  await page.locator(".search .primary").click();
+  await page.locator(".editor .primary").click();
   await page.locator("article a.primary").waitFor({ timeout: 30000 });
   const link = await page.locator("article a.primary").getAttribute("href");
   const stranger = await browser.newContext();
   assert.equal((await stranger.request.get(base + link)).status(), 401);
+  const article=page.locator("article").first();
+  await article.getByRole("button",{name:"Get download link"}).click();
+  const signed=await article.getByLabel("Temporary download URL").inputValue();
+  const partial=await stranger.request.get(signed,{headers:{Range:"bytes=10-19"}});
+  assert.equal(partial.status(),206);
+  assert.equal((await partial.body()).length,10);
+  assert.equal((await stranger.request.head(signed.replace("/download?","/play?"))).status(),200);
+  assert.equal((await stranger.request.get(signed+"0")).status(),410);
+  assert.equal((await stranger.request.get(signed,{headers:{Range:"bytes=99999999-"}})).status(),416);
+  const played=await page.evaluate(async url=>{
+    const v=document.createElement("video");
+    v.muted=true;
+    v.src=url;
+    await v.play();
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error("Seek timeout")),6000);
+      v.onseeked=()=>{clearTimeout(timer);resolve()};
+      v.currentTime=1;
+    });
+    v.pause();
+    return v.videoWidth>0&&v.currentTime>=1;
+  },signed.replace("/download?","/play?"));
+  assert.ok(played);
+  await article.getByRole("button",{name:"Revoke link"}).click();
+  await article.getByText("Link revoked.").waitFor();
+  assert.equal((await stranger.request.get(signed)).status(),410);
   await stranger.close();
   await goto("/en/video-to-mp3");
   await page.locator("input[type=file]").setInputFiles(".local/sample.mp4");

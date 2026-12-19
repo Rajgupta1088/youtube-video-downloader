@@ -1,4 +1,5 @@
 export default {
+  ...(process.env.CLIP_TEST_BUILD==="1" ? {distDir:".next-test"} : {}),
   outputFileTracingIncludes: {
     "/api/youtube-mp4": [
       "./download-tools/**/*",

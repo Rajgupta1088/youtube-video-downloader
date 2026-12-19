@@ -431,6 +431,14 @@ export default async function Page({ params }: Props) {
         {(home || spec || platform) && (
           <section className="wrap faq" id="faq">
             <h2>FAQ</h2>
+            {home && lang==="en" && <>
+              <details><summary>Can I download any YouTube video?<ChevronDown size={18}/></summary>
+                <p>Clipnest accepts authorized exports and specifically approved sources. For your own uploads, use YouTube Studio or import a Google Takeout archive under Direct file links.</p>
+              </details>
+              <details><summary>Who can use my temporary download link?<ChevronDown size={18}/></summary>
+                <p>Anyone with the link can download until expiry. Keep it private. Open <a href="/en/files">My files</a> to replace a Studio link or delete its file. An existing download may still finish.</p>
+              </details>
+            </>}
             {faq.map(([q, a]) => (
               <details key={q}>
                 <summary>

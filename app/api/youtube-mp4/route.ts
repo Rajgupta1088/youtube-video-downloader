@@ -1,5 +1,9 @@
 import { relay, workerAuthorized } from "../../../lib/processor.mjs";
 import { createInspectionGate } from "../../../lib/inspection-gate.mjs";
+import { classify } from "../../../lib/failures.mjs";
+import {permitted} from "../../../lib/permission.mjs";
+import {maxBytes,setting} from "../../../lib/delivery.mjs";
+const maxSeconds=setting("MAX_VIDEO_DURATION_SECONDS",3600,3600);
 import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
 import { nodeYoutube } from "../../../lib/node-youtube.mjs";
 import { publish, listedExports } from "../../../lib/downloads";
@@ -87,6 +91,7 @@ async function youtubePreview(url: string) {
   return { title: "YouTube", author: "" };
 }
 const inspectOnce = createInspectionGate();
+const inspectOther = createInspectionGate();
 let active = false;
 let nextStart = 0;
 function paired(req: Request) {
@@ -113,6 +118,8 @@ export async function POST(req: Request) {
     return processMedia(req);
   }
   if (paired(req) && req.headers.get("x-clipnest-local") === "1") {
+    if (new URL(req.url).searchParams.get("health") === "1")
+      return new Response(null, { status: 204, headers: cors(req) });
     const result = await processMedia(req);
     for (const [key, value] of Object.entries(cors(req))) result.headers.set(key, value);
     return result;
@@ -147,6 +154,10 @@ async function processMedia(req: Request) {
   const id = link.id;
   const listed =
     inspect && link.site === "YouTube" ? await listedExports(id) : [];
+  if(!listed.length && !permitted(link.site,id)){
+    return new Response("This item is not approved for link downloads. Upload your own authorized export instead.",
+      {status:403,headers:{...noStore,"X-Error-Code":"SOURCE_UNAUTHORIZED"}});
+  }
   const diagnostics: object[] | undefined =
     inspect && link.site === "YouTube" && payload.diagnostics === true ? [] : undefined;
   const cached = cache.get(link.url);
@@ -163,7 +174,12 @@ async function processMedia(req: Request) {
   const job = JSON.stringify({ url: link.url, action: inspect ? "inspect" : undefined,
     mode: inspect ? undefined : mode, delivery: delivery === "link" ? "link" : undefined });
   const execute = async () => {
-    if (remote) return relay(req, job);
+    if (remote) {
+      const response=await relay(req,job);
+      if(inspect && response.ok && process.env.QUEUE_SOURCE_JOBS==="1")
+        response.headers.set("X-Background-Jobs","1");
+      return response;
+    }
     let dir;
     const failures: Record<string, string> = {};
     try {
@@ -202,7 +218,7 @@ async function processMedia(req: Request) {
         signal: req.signal,
         windowsHide: true,
         env: windows
-          ? process.env
+          ? { NODE_ENV:process.env.NODE_ENV,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,TEMP:dir,TMP:dir,USERPROFILE:dir }
           : {
               NODE_ENV: process.env.NODE_ENV,
               PATH: process.env.PATH,
@@ -219,7 +235,7 @@ async function processMedia(req: Request) {
           .then(() => null)
           .catch((error) => {
             const reason = String(error.stderr || error.message);
-            console.error("Downloader startup failed", reason.slice(-500));
+            console.error(JSON.stringify({event:"downloader_startup_failed"}));
             return /GLIBC_[\d.]+.*not found/.test(reason)
               ? "Incompatible Linux system library."
               : /failed to map|operation not permitted|permission denied/i.test(
@@ -272,9 +288,9 @@ async function processMedia(req: Request) {
         "--extractor-retries",
         "1",
         "--match-filter",
-        "!is_live & duration <=? 3600",
+        "!is_live & duration <=? "+maxSeconds,
         "--max-filesize",
-        "128M",
+        String(maxBytes),
         "--js-runtimes",
         "node:" + process.execPath,
         ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
@@ -296,7 +312,7 @@ async function processMedia(req: Request) {
           [...common, "--skip-download", "--dump-single-json", source],
           { ...options, timeout: 45000 },
         )), merge);
-        if (!info)
+        if (!info || (info.duration && info.duration>maxSeconds))
           return new Response("Choose a recorded video up to 60 minutes.", {
             status: 422,
           });
@@ -324,11 +340,7 @@ async function processMedia(req: Request) {
           });
         await run(ffmpeg, audioArgs(), { ...options, timeout: 20000 }).catch(
           (err) => {
-            console.error(
-              "Audio conversion",
-              err.code,
-              String(err.stderr).slice(-320),
-            );
+            console.error(JSON.stringify({event:"conversion_failed",code:"FFMPEG_FAILED"}));
             throw err;
           },
         );
@@ -340,8 +352,8 @@ async function processMedia(req: Request) {
           "No file was produced. Choose a recorded video up to 60 minutes and 128 MiB.",
           { status: 422 },
         );
-      if (size > 128 * 1024 * 1024)
-        return new Response("Choose a video under 128 MiB.", { status: 413 });
+      if (size > maxBytes)
+        return new Response("Choose a video within the file size limit.", { status: 413 });
       if (delivery === "link") {
         const ticket = await publish(file, id + "." + ext);
         ticket.headers.set("X-Download-Engine", engine);
@@ -373,15 +385,13 @@ async function processMedia(req: Request) {
         /\x1b\[[0-9;]*m/g,
         "",
       );
-      console.error(
-        "Download failed",
-        err.code,
-        err.killed,
-        detail.replace(/https?:\/\/\S+/g, "[url]").slice(-900),
-      );
+      const {code}=classify(detail);
+      console.error(JSON.stringify({event:"processing_failed",site:link.site,code}));
+      if(!inspect&&code==="SOURCE_RATE_LIMITED")
+        return new Response("Source rate limited. Please wait.",{status:429,headers:{"Retry-After":"60","X-Error-Code":code}});
       if (inspect && link.site === "YouTube" && !req.signal.aborted) {
         const preview = await youtubePreview(link.url);
-        const limited = /HTTP Error 429|too many requests/i.test(detail);
+        const limited = code==="SOURCE_RATE_LIMITED";
         const restricted = /\bbot\b|sign.in|verification|login required/i.test(detail);
         failures["yt-dlp"] = limited ? "RATE_LIMITED" : restricted ? "VERIFICATION"
           : /HTTP Error 403/i.test(detail) ? "FORBIDDEN" : "FAILED";
@@ -391,6 +401,7 @@ async function processMedia(req: Request) {
             listed,
             rows: [],
             failures,
+            code,
             diagnostics,
             notice: limited ? "YouTube is rate limiting this server. Try again later."
               : restricted || failures["youtubei.js"] === "LOGIN_REQUIRED"
@@ -497,7 +508,7 @@ async function processMedia(req: Request) {
         );
     }
   };
-  if (inspect) return inspectOnce(link.url, execute, req.signal);
+  if (inspect) return (link.site === "YouTube" ? inspectOnce : inspectOther)(link.url, execute, req.signal);
   if (active || Date.now() < nextStart)
     return new Response("Downloader busy. Try again in a few seconds.", {
       status: 429,

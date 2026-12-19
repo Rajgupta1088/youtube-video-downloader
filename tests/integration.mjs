@@ -34,6 +34,9 @@ let key;
 try {
   await owner("session", {});
   await reader("session", {});
+  const health=await fetch(origin+"/api/health/workers");
+  assert.equal(health.status,200);
+  assert.equal((await health.json()).worker,"online");
   await owner("admin", undefined, 401);
   await owner("login", { token: process.env.ADMIN_TOKEN });
   const initial = await owner("admin");

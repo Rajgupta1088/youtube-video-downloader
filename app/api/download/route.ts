@@ -1,14 +1,41 @@
 import { relay, workerAuthorized } from "../../../lib/processor.mjs";
-import { serve, publish } from "../../../lib/downloads";
+import { revoke, serve, publish } from "../../../lib/downloads";
 import { host, publicKey } from "../../../lib/share-config";
 import { createHash, verify } from "node:crypto";
 import { mkdtemp, rm, open } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { throttled } from "../../../lib/delivery.mjs";
+import { jobFile } from "../../../lib/job-links";
+export async function DELETE(req: Request) {
+  if (
+    process.env.PROCESSOR_ONLY === "1" &&
+    !workerAuthorized(req, process.env.PROCESSOR_SECRET)
+  )
+    return new Response(null, { status: 401 });
+  if (throttled(req)) return new Response(null, { status: 429 });
+  const ok = await revoke(
+    new URL(req.url).searchParams.get("request") || "",
+    req.headers.get("x-revoke") || "",
+  );
+  if (!ok && process.env.PROCESSOR_URL && process.env.PROCESSOR_ONLY !== "1")
+    return relay(req, undefined);
+  return new Response(null, { status: ok ? 204 : 404 });
+}
 export async function GET(req: Request) {
+  if (throttled(req))
+    return new Response(null, {
+      status: 429,
+      headers: { "Retry-After": "60" },
+    });
   const worker = process.env.PROCESSOR_ONLY === "1";
   if (worker && !workerAuthorized(req, process.env.PROCESSOR_SECRET))
     return new Response(null, { status: 401 });
+  if (new URL(req.url).searchParams.has("job")) {
+    if (worker || !process.env.DATABASE_URL || !process.env.REDIS_URL)
+      return new Response(null, { status: 404 });
+    return jobFile(req);
+  }
   const local = await serve(req);
   if (!worker && process.env.PROCESSOR_URL && local.status === 410)
     return relay(req, undefined);

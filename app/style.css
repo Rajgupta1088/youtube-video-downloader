@@ -1325,3 +1325,7 @@ footer aside {
     gap: 8px;
   }
 }
+.jobLink { display:flex; gap:.65rem; flex-wrap:wrap; align-items:center; margin-block:.8rem; min-width:0 }
+.jobLink input { width:100%; min-width:0; padding:.6rem; border:1px solid currentColor; border-radius:.5rem }
+.jobLink button { font-weight:600; text-decoration:underline; padding:.4rem 0; cursor:pointer }
+.jobLink small { flex-basis:100%; overflow-wrap:anywhere }

@@ -9,9 +9,14 @@ import {
   storage,
   purge,
 } from "../../../lib/system.mjs";
-import { providers, parse, provider } from "../../../lib/providers.mjs";
+import { providers, parse } from "../../../lib/providers.mjs";
+import { serveObject, available } from "../../../lib/objects.mjs";
 import { tools, limit } from "../../../lib/catalog.mjs";
 import JSZip from "jszip";
+import { issue } from "../../../lib/job-links";
+import { mediaLink,choices } from "../../../lib/media-link.mjs";
+import { isVariant } from "../../../lib/describe-media.mjs";
+import { permitted } from "../../../lib/permission.mjs";
 
 const fail = (error: string, status = 400) =>
   NextResponse.json({ error }, { status });
@@ -103,6 +108,14 @@ async function handle(req: NextRequest) {
   const where = { owner, expires: { gt: new Date() } };
   const id = query.get("id") || "";
   if (!post) {
+    if(action==="job"){
+      const job=await db.downloadJob.findFirst({where:{...where,id}});
+      if(!job)return fail("Job not found",404);
+      const task=await queue.getJob(id);
+      return json({id,status:job.status,progress:null,tool:job.tool,format:job.formats?.ext||task?.data.mode||task?.data.ext,
+        size:job.bytes||null,expires:job.expires,error:job.error,
+        path:job.status==="ready"&&await available(job)?"/api/file?id="+id:null});
+    }
     if (action === "account")
       return json(
         member && !member.blocked
@@ -127,20 +140,15 @@ async function handle(req: NextRequest) {
       });
       if (!job) return fail("File unavailable", 404);
       const meta = job.formats;
-      const data =
-        job.platform === "Direct"
-          ? await provider("Direct").processDownload(meta, () =>
-              storage(id, "out"),
-            )
-          : await storage(id, "out");
+      if (job.platform === "Direct" && !meta.video) return fail("Invalid video",422);
       if (action === "preview" && !["mp4", "webm", "mov"].includes(meta.ext))
         return fail("No preview");
       if (action === "file")
         await db.downloadHistory.create({
           data: { job: id, bytes: job.bytes },
         });
-      return file(
-        data,
+      return serveObject(
+        req, job,
         (query
           .get("name")
           ?.replace(/[^a-zA-Z0-9_-]/g, "")
@@ -189,6 +197,13 @@ async function handle(req: NextRequest) {
   if (!length || length > (action === "jobs" ? limit + 65536 : 16384))
     return fail("Request too large or missing size.", 413);
   const f = await req.formData();
+  if(action==="link"||action==="unlink"){
+    const job=await db.downloadJob.findFirst({where:{...where,id,status:"ready"}});
+    if(!job)return fail("File unavailable",404);
+    if(action==="unlink"){await redis.del("link:"+id);return json({ok:true})}
+    const ticket=await issue(job);
+    return ticket?json(ticket):fail("File unavailable",410);
+  }
   const value = (k: string) => String(f.get(k) || "").trim();
   if (action === "youtube") {
     const video = value("video");
@@ -296,8 +311,10 @@ async function handle(req: NextRequest) {
     });
     if (result.count) {
       const job = await queue.getJob(id);
-      if (job && !(await job.isActive())) await job.remove();
-      await purge(id);
+      if (!job || !(await job.isActive())) {
+        if(job) await job.remove();
+        await purge(id);
+      }
     }
     return json({ ok: true });
   }
@@ -308,6 +325,39 @@ async function handle(req: NextRequest) {
   )
     return fail("Maintenance in progress.", 503);
   if (value("rights") !== "yes") return fail("Please confirm permission.");
+  if(value("tool")==="approved-source"){
+    const source=mediaLink(value("url")),mode=value("mode");
+    if(process.env.QUEUE_SOURCE_JOBS!=="1"||source?.site!=="YouTube"||
+       !permitted(source.site,source.id)) return fail("Source not authorized.",403);
+    if(!choices.includes(mode)&&!isVariant(mode))return fail("Unsupported format.",422);
+    if(await redis.exists("source:YouTube:cooldown"))
+      return fail("Source rate limited. Wait before submitting another job.",429);
+    if(!await redis.get(queue.name==="clipnest"?"worker":"worker:"+queue.name))return fail("Worker offline.",503);
+    const key="source-job:"+hash(JSON.stringify([owner,source.site,source.id,mode]));
+    const existing=await redis.get(key);
+    if(existing){
+      const prior=await db.downloadJob.findFirst({where:{...where,id:existing}});
+      if(prior && (["queued","processing","uploading"].includes(prior.status)||await available(prior)))
+        return json({id:prior.id,reused:true});
+    }
+    if(await queue.count()>50||await db.downloadJob.count({where:{...where,status:{in:["queued","processing","uploading"]}}})>=5)
+      return fail("Queue busy.",429);
+    const jid=randomUUID(),expires=retention();
+    const lock=key+":lock";
+    if(!await redis.set(lock,jid,"NX","EX",30))return fail("Submission in progress.",409);
+    try{
+      if(await redis.get(key)!==existing)return fail("Submission changed. Check My files.",409);
+      await db.downloadJob.create({data:{id:jid,owner,tool:"approved-source",platform:source.site,status:"queued",expires}});
+      await redis.set(key,jid,"PXAT",+expires);
+      await queue.add("approved-source",{url:source.url,mode},{jobId:jid});
+      return json({id:jid});
+    }catch(error){
+      await db.downloadJob.deleteMany({where:{id:jid,status:"queued"}});
+      throw error;
+    }finally{
+      await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",1,lock,jid);
+    }
+  }
   const tool = value("tool"),
     ext = value("ext");
   const config = tools[tool as keyof typeof tools];
@@ -368,6 +418,7 @@ async function handle(req: NextRequest) {
       where: { ...where, id: value("source"), status: "ready" },
     });
     if (!src) return fail("Source expired.");
+    if(src.bytes>limit)return fail("Maximum input is 32 MiB.",413);
     a = await storage(src.id, "out");
   } else {
     const first = f.get("a");
@@ -381,20 +432,29 @@ async function handle(req: NextRequest) {
   }
   const inputBytes = a.length + (b?.length || 0);
   if (!a.length || inputBytes > limit) return fail("Maximum input is 32 MiB.");
-  if (!(await redis.get("worker")))
+  if (!(await redis.get(queue.name==="clipnest"?"worker":"worker:"+queue.name)))
     return fail("Media worker offline. Try again later.", 503);
   if (
     (await queue.count()) > 50 ||
     (await db.downloadJob.count({
-      where: { ...where, status: { in: ["queued", "processing"] } },
+      where: { ...where, status: { in: ["queued", "processing","uploading"] } },
     })) >= 5
   )
     return fail("Queue busy. Please retry later.", 429);
-  const dup =
-    "dup:" + owner + hash(a) + hash(b || "") + hash(JSON.stringify(fields));
+  const dup = "dup:v2:"+owner+":"+hash(JSON.stringify([
+    platform,value("video"),hash(a),hash(b || ""),fields
+  ]));
   const jid = randomUUID();
-  if (!(await redis.set(dup, jid, "EX", 10, "NX")))
-    return fail("Already submitted. Check My files.");
+  const seconds=Math.ceil((retention().getTime()-Date.now())/1000);
+  if (!(await redis.set(dup, jid, "EX", 30, "NX"))) {
+    const cached=await redis.get(dup);
+    const prior=cached && await db.downloadJob.findFirst({where:{...where,id:cached}});
+    if(prior && (["queued","processing","uploading"].includes(prior.status)||await available(prior)))
+      return json({id:prior.id,reused:true});
+    if(!cached || (!prior && await redis.ttl(dup)<=30)) return fail("Submission in progress.",409);
+    const claimed=await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('set',KEYS[1],ARGV[2],'EX',30) end",1,dup,cached,jid);
+    if(!claimed)return fail("Submission in progress.",409);
+  }
   try {
     await db.downloadJob.create({
       data: {
@@ -423,9 +483,12 @@ async function handle(req: NextRequest) {
         .expire(key, Math.ceil((retention().getTime() - Date.now()) / 1000))
         .exec();
     }
+    await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('expire',KEYS[1],ARGV[2]) end",1,dup,jid,seconds);
     await queue.add(tool, fields, { jobId: jid });
+    console.info(JSON.stringify({event:"job_created",id:jid,platform,tool}));
     return json({ id: jid });
   } catch (e) {
+    await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",1,dup,jid);
     await purge(jid);
     await db.downloadJob.deleteMany({ where: { id: jid } });
     throw e;
@@ -439,4 +502,4 @@ async function route(req: NextRequest) {
     return fail("Service unavailable. Please retry.", 503);
   }
 }
-export { route as GET, route as POST };
+export { route as GET, route as HEAD, route as POST };

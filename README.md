@@ -2,6 +2,14 @@
 
 Clipnest is a self-hosted Next.js media workspace. The app accepts authorized file uploads and direct HTTPS videos on operator-approved hosts. An owner can disable remote imports independently of file uploads. The social download endpoint handles authorized public recordings separately from the upload queue. The project does not request social passwords, cookies or browser sessions. 
 
+## Current release candidate
+
+Use [Architecture](ARCHITECTURE.md), [API](API.md), [Storage](STORAGE.md), [Worker](WORKER.md), [Security](SECURITY.md), [Testing](TESTING.md) and [Deployment](DEPLOYMENT.md) for current configuration. See [Verification and change report](REPORT.md) for remaining release gates.
+
+Start with Direct file links and upload a file you own. Open My files to preview, download, issue a temporary link or revoke it. Studio files use the queue. Only explicitly approved items can use external extraction. Set AUTHORIZED_MEDIA_IDS on both app and processor. Unlisted items now receive a permission error. Enable this only with platform and content authorization.
+
+Use Node 24. A clean install needs npm ci, npm run generate and the existing PostgreSQL migrations. The Windows services are instance-specific. Read the deployment guide before restarting anything.
+
 ## Try the existing Windows workspace
 
 Open http://127.0.0.1:3200 on this computer. Use Upload file or Try a sample video. This installation allows the MDN interactive examples host for its CC0 flower clip. Confirm permission, submit and wait for a real queue result. My files lists recent results and a ZIP selector. The default retention period is 60 minutes.

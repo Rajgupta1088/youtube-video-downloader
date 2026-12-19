@@ -1,6 +1,7 @@
 "use client";
 import { validDownloadPath } from "../lib/download-path.mjs";
 import { downloadCandidates } from "../lib/auto-download.mjs";
+import {backgroundLink} from "../lib/background-client";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -33,6 +34,7 @@ function requestMedia(local: boolean, body: string, signal: AbortSignal) {
 }
 
 type Ticket = {
+  revoke?: string;
   path: string;
   name: string;
   size: number;
@@ -48,6 +50,7 @@ type Variant = {
   silent: boolean;
 };
 type Info = {
+  background?: boolean;
   title: string;
   author: string;
   duration?: number;
@@ -68,6 +71,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const [url, update] = useState("");
   const [mode, choose] = useState("720");
   const [busy, loading] = useState(false);
+  const [authorized,setAuthorized]=useState(false);
   const [error, fail] = useState("");
   const [handoff, offer] = useState(false);
   const [ready, setReady] = useState<Ticket | null>(null);
@@ -112,6 +116,20 @@ export function DownloadPanel({ lang }: { lang: string }) {
     }
   }
   const [copied, setCopied] = useState(false);
+  async function revokeLink(ticket: Ticket) {
+    if(!ticket.revoke || !validDownloadPath(ticket.path)) return;
+    setTransferError("");
+    setSharing(true);
+    try {
+      const response=await fetch(ticket.path,{method:"DELETE",redirect:"error",headers:{"X-Revoke":ticket.revoke}});
+      if(!response.ok) throw Error();
+      setFiles(prev=>Object.fromEntries(Object.entries(prev).filter(([,item])=>item.path!==ticket.path)));
+      dialog.current?.close();
+      setReady(null);
+    } catch {
+      setTransferError("Could not revoke the link. Check the connection and try again.");
+    } finally {setSharing(false)}
+  }
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (ready) dialog.current?.showModal();
@@ -175,6 +193,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
   }
   useEffect(() => {
     setInfo(null);
+    setAuthorized(false);
     setChecking(!!source);
     setFiles({});
     reset();
@@ -183,10 +202,35 @@ export function DownloadPanel({ lang }: { lang: string }) {
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const res = await requestMedia(local, JSON.stringify({ url: source, action: "inspect" }), ctrl.signal);
+        const body = JSON.stringify({ url: source, action: "inspect" });
+        if (!local && !explicitOnline.current && isHosted(location.origin) &&
+            mediaLink(source)?.site === "YouTube" && navigator.permissions) {
+          const access = await navigator.permissions.query({
+            name: "local-network-access" as PermissionName,
+          }).catch(() => null);
+          if (ctrl.signal.aborted) return;
+          if (access?.state === "granted") {
+            // Probe the paired app without sending a video or starting an inspection.
+            const probe = await fetch(desktop + "/api/youtube-mp4?health=1", {
+              method: "POST", credentials: "omit", redirect: "error",
+              headers: { "X-Clipnest-Local": "1", "Content-Type": "application/json" },
+              body: "{}", signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(2000)]),
+            }).catch(() => null);
+            if (ctrl.signal.aborted) return;
+            // Older paired installations return a CORS-enabled validation error.
+            if (probe?.status === 204 || (probe?.status === 400 &&
+                (await probe.text()) === "Use a supported public video link and format.")) {
+              setLocal(true);
+              return;
+            }
+          }
+        }
+        const res = await requestMedia(local, body, ctrl.signal);
         if (ctrl.signal.aborted) return;
         setRetry(Number(res.headers.get("Retry-After")) || 0);
         if (!res.ok) {
+          if (!local && isHosted(location.origin) && [429, 503, 504].includes(res.status))
+            offer(true);
           const message = await res.text();
           throw Error(
             message.includes("<")
@@ -195,20 +239,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
           );
         }
         const data: Info = await res.json();
+        data.background=!local&&res.headers.get("X-Background-Jobs")==="1";
         if (ctrl.signal.aborted) return;
         setInfo(data);
         if (!data.rows.length && !data.listed.length) {
           if (!local && isHosted(location.origin) && data.notice) {
-            if (!explicitOnline.current && navigator.permissions) {
-              const access = await navigator.permissions.query({
-                name: "local-network-access" as PermissionName,
-              }).catch(() => null);
-              if (ctrl.signal.aborted) return;
-              if (access?.state === "granted" && !explicitOnline.current) {
-                setLocal(true);
-                return;
-              }
-            }
             fail(data.notice + " If Clipnest is running on this PC, select Use this computer.");
             offer(true);
             return;
@@ -253,6 +288,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
   ) {
     if (busy) return;
     reset();
+    if(info?.rows.length && !authorized){
+      fail("Confirm permission before requesting a download.");
+      return;
+    }
     if (!link) {
       fail(
         "Paste an HTTPS link to a YouTube video, Instagram post or reel, Facebook video or TikTok.",
@@ -288,7 +327,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
         controller.signal.throwIfAborted();
         nextTime = Date.now() + 5400;
         try {
-          const response = await requestMedia(local, JSON.stringify({
+          const response = info?.background ? await backgroundLink(link.url,selected,controller.signal,setProgress) : await requestMedia(local, JSON.stringify({
               url: link.url,
               mode: selected,
               delivery: "link",
@@ -310,7 +349,8 @@ export function DownloadPanel({ lang }: { lang: string }) {
             );
           }
           const result = await response.json();
-          if (!validDownloadPath(result.path))
+          if (!validDownloadPath(result.path) && !(info?.background && typeof result.path==="string" &&
+            /^\/api\/download\?job=[a-f0-9-]{36}&request=[a-f0-9]{48}&expire_ts=\d{10}&title=clipnest\.(mp4|mp3)&sign=[a-f0-9]{64}$/.test(result.path)))
             throw Error("Invalid download link.");
           const ticket = { ...result, path: (local ? desktop : "") + result.path, height: height || 0 };
           setFiles((prev) => ({ ...prev, [selected]: ticket }));
@@ -458,6 +498,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
               </button>
             </div>
           ))}
+          {info.rows.length>0 && <label className="consent">
+            <input type="checkbox" disabled={busy} checked={authorized} onChange={e=>setAuthorized(e.target.checked)}/>
+            I own this media or have permission to download it.
+          </label>}
           {link?.site === "YouTube" && automatic.length > 0 && (
             <button
               type="button"
@@ -487,7 +531,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
               </button>
               <small>
                 Processes each format for exact sizes. May take several minutes.
-                Links last one hour.
+                Each link shows its expiry time.
               </small>
             </div>
           )}
@@ -663,7 +707,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
               <ArrowDownToLine size={20} />
               Download Now
             </a>
-            {!localOnly && ready.path.startsWith("/api/download?") && (
+            {ready.path.startsWith("/api/download?") && (
               <a
                 className="copyClip"
                 href={ready.path.replace("/api/download?", "/api/play?")}
@@ -683,7 +727,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
                     onChange={(e) => confirmShare(e.target.checked)}
                   />{" "}
                   I have permission to upload this file to Clipnest and share it
-                  for one hour. Anyone with the link can download it.
+                  until the link expires. Anyone with the link can download it.
                 </label>
                 {link.site === "YouTube" && (
                   <label className="listingConsent">
@@ -693,7 +737,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
                       disabled={sharing}
                       onChange={(e) => setPublic(e.target.checked)}
                     />{" "}
-                    Also list this file publicly for one hour when visitors
+                    Also list this file publicly until expiry when visitors
                     paste this YouTube URL.
                   </label>
                 )}
@@ -715,7 +759,6 @@ export function DownloadPanel({ lang }: { lang: string }) {
                     </>
                   )}
                 </button>
-                {transferError && <p role="alert">{transferError}</p>}
               </section>
             ) : (
               <>
@@ -748,6 +791,11 @@ export function DownloadPanel({ lang }: { lang: string }) {
                 </button>
               </>
             )}
+            {ready.revoke && validDownloadPath(ready.path) && (
+              <button type="button" className="copyClip" disabled={sharing}
+                onClick={()=>void revokeLink(ready)}>Revoke link</button>
+            )}
+            {transferError && <p role="alert">{transferError}</p>}
             <p>
               {localOnly
                 ? "Your file is currently local."

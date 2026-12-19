@@ -1,6 +1,7 @@
 .local
 .env*
 .next
+.next-test
 .git
 *.log
 .venv

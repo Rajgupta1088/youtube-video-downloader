@@ -22,7 +22,7 @@ Image.MAX_IMAGE_PIXELS = 25000000
 
 def inspect(path):
     with path.open("rb") as src:
-        header = src.read(16)
+        header = src.read(128)
     if header[4:8] == b"ftyp":
         kind = "mov"
     elif header.startswith(b"\x1aE\xdf\xa3"):
@@ -48,7 +48,7 @@ def inspect(path):
         if kind == "mov":
             ext = "mov" if header[8:12] == b"qt  " else "mp4"
         if kind == "matroska":
-            ext = "webm" if b"webm" in path.read_bytes()[:128] else "mkv"
+            ext = "webm" if b"webm" in header else "mkv"
         return dict(ext=ext, duration=duration, video=bool(v), audio=bool(f.streams.audio),
                     width=v.width if v else None, height=v.height if v else None,
                     fps=float(v.average_rate) if v and v.average_rate else None,
@@ -157,11 +157,24 @@ def run():
     if ext not in "mp4 mov webm mkv mp3 m4a wav aac flac gif jpg png webp json vtt srt".split():
         return "",400
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            out,meta=process(Path(tmp),request.form["tool"],ext)
+        folder=tempfile.TemporaryDirectory()
+        try:
+            out,meta=process(Path(folder.name),request.form["tool"],ext)
             if not 0<out.stat().st_size<=LIMIT:
                 raise ValueError()
-            return Response(out.read_bytes(),headers={"X-Meta":json.dumps(meta)},mimetype="application/octet-stream")
+            def chunks():
+                try:
+                    with out.open("rb") as src:
+                        while chunk:=src.read(65536):
+                            yield chunk
+                finally:
+                    folder.cleanup()
+            result=Response(chunks(),headers={"X-Meta":json.dumps(meta),"Content-Length":str(out.stat().st_size)},mimetype="application/octet-stream")
+            result.call_on_close(folder.cleanup)
+            return result
+        except Exception:
+            folder.cleanup()
+            raise
     except Exception as error:
         app.logger.warning("Processing rejected: %s", type(error).__name__)
         return "Check the input format, duration, audio track and output size.",422

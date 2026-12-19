@@ -12,24 +12,32 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { deliver, ttl, maxBytes } from "./delivery.mjs";
 
 const root = join(
   tmpdir(),
   "clipnest-links-" + (process.getuid?.() ?? "local"),
 );
-const lifetime = 3600000;
+const lifetime = ttl * 1000;
 const tokenPattern = /^[a-f0-9]{48}$/;
-function downloadPath(token: string, name: string, expires: number, key?: string) {
+function downloadPath(
+  token: string,
+  name: string,
+  expires: number,
+  key?: string,
+) {
   const base = "/api/download?request=" + token;
   if (!key) return base; // Existing tickets expire within one hour.
-  const path = base + "&expire_ts=" + Math.ceil(expires / 1000) + "&title=" + name;
+  const path =
+    base + "&expire_ts=" + Math.ceil(expires / 1000) + "&title=" + name;
   const signature = createHmac("sha256", key).update(path).digest("hex");
   return path + "&sign=" + signature;
 }
 
 const remove = (folder: string) =>
-  rm(folder, { recursive: true, force: true }).catch(() => {});
+  rm(folder, { recursive: true, force: true }).catch(() =>
+    console.warn(JSON.stringify({ event: "ticket_cleanup_failed" })),
+  );
 async function usage() {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const info = await lstat(root);
@@ -45,7 +53,11 @@ async function usage() {
     const folder = join(root, token);
     const status = await stat(folder).catch(() => null);
     if (!status) continue;
-    if (status.mtimeMs + lifetime < Date.now()) await remove(folder);
+    if (!(await lstat(folder)).isDirectory()) continue;
+    const until = await readFile(join(folder, "info"), "utf8")
+      .then((s) => JSON.parse(s).expires)
+      .catch(() => status.mtimeMs + 86400000);
+    if (until <= Date.now()) await remove(folder);
     else
       bytes += (await stat(join(folder, "media")).catch(() => null))?.size ?? 0;
   }
@@ -58,18 +70,16 @@ export async function publish(
 ) {
   if (!/^[\w-]{1,60}\.(mp4|mp3)$/.test(name)) throw Error("Invalid filename");
   const size = (await stat(file)).size;
-  if (
-    !size ||
-    size > 128 * 1024 * 1024 ||
-    (await usage()) + size > 512 * 1024 * 1024
-  )
+  if (!size || size > maxBytes)
+    return new Response("Invalid file size.", { status: 413 });
+  if ((await usage()) + size > 512 * 1024 * 1024)
     return new Response("Temporary storage is full. Try again later.", {
       status: 507,
     });
   const token = randomBytes(24).toString("hex");
   const folder = join(root, token);
   const expires = Date.now() + lifetime;
-  const key = randomBytes(32).toString('hex');
+  const key = randomBytes(32).toString("hex");
   await mkdir(folder, { mode: 0o700 });
   try {
     await rename(file, join(folder, "media"));
@@ -83,9 +93,37 @@ export async function publish(
   }
   setTimeout(() => void remove(folder), lifetime).unref();
   return Response.json(
-    { path: downloadPath(token, name, expires, key), name, size, expires },
+    {
+      path: downloadPath(token, name, expires, key),
+      name,
+      size,
+      expires,
+      revoke: createHmac("sha256", key)
+        .update("revoke:" + token)
+        .digest("hex"),
+    },
     { headers: { "Cache-Control": "private, no-store" } },
   );
+}
+export async function revoke(token: string, proof: string) {
+  if (!tokenPattern.test(token) || !/^[a-f0-9]{64}$/.test(proof)) return false;
+  const folder = join(root, token);
+  const info = await readFile(join(folder, "info"), "utf8").catch(() => null);
+  if (!info) return false;
+  const { key } = JSON.parse(info);
+  if (
+    !key ||
+    !timingSafeEqual(
+      Buffer.from(proof, "hex"),
+      createHmac("sha256", key)
+        .update("revoke:" + token)
+        .digest(),
+    )
+  )
+    return false;
+  await rm(join(folder, "info"), { force: true });
+  await remove(folder);
+  return true;
 }
 export async function serve(req: Request) {
   const token = new URL(req.url).searchParams.get("request") ?? "";
@@ -108,45 +146,21 @@ export async function serve(req: Request) {
     if (key) {
       const expected = Buffer.from(downloadPath(token, name, expires, key));
       const actual = Buffer.from("/api/download" + new URL(req.url).search);
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
+      if (
+        actual.length !== expected.length ||
+        !timingSafeEqual(actual, expected)
+      )
         return missing();
     }
     const file = join(folder, "media");
     if ((await stat(file)).size !== size) return missing();
-    const headers = new Headers({
-      "Content-Disposition": 'attachment; filename="' + name + '"',
-      "Content-Type": name.endsWith(".mp3") ? "audio/mpeg" : "video/mp4",
-      "Cache-Control": "private, no-store",
-      "X-Robots-Tag": "noindex, nofollow",
-      "Accept-Ranges": "bytes",
-    });
-    let start = 0,
-      end = size - 1;
-    const range = req.headers.get("range");
-    if (range) {
-      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (!m || (!m[1] && !m[2]))
-        return new Response(null, {
-          status: 416,
-          headers: { "Content-Range": "bytes */" + size },
-        });
-      start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-      if (m[1] && m[2]) end = Math.min(end, Number(m[2]));
-      if (start > end)
-        return new Response(null, {
-          status: 416,
-          headers: { "Content-Range": "bytes */" + size },
-        });
-      headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
-    }
-    headers.set("Content-Length", String(end - start + 1));
-    return new Response(
-      req.method === "HEAD"
-        ? null
-        : (Readable.toWeb(
-            createReadStream(file, { start, end }),
-          ) as ReadableStream),
-      { headers, status: range ? 206 : 200 },
+    return await deliver(
+      req,
+      name,
+      size,
+      false,
+      (start: number, end: number, signal: AbortSignal) =>
+        createReadStream(file, { start, end, signal }),
     );
   } catch {
     return missing();
