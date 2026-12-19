@@ -1,4 +1,5 @@
 "use client";
+import { validDownloadPath } from "../lib/download-path.mjs";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -95,7 +96,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
             ? { "x-list-youtube": String(ready.height || 0) }
             : {}),
         },
-        body: ready.path.split("request=")[1],
+        body: ready.path.includes("&sign=") ? ready.path : ready.path.split("request=")[1],
       });
       if (!response.ok)
         throw Error((await response.text()).slice(0, 140) || "Sharing failed.");
@@ -298,7 +299,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
             );
           }
           const result = await response.json();
-          if (!/^\/api\/download\?request=[a-f0-9]{48}$/.test(result.path))
+          if (!validDownloadPath(result.path))
             throw Error("Invalid download link.");
           const ticket = { ...result, path: (local ? desktop : "") + result.path, height: height || 0 };
           setFiles((prev) => ({ ...prev, [selected]: ticket }));

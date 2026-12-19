@@ -1,3 +1,4 @@
+import { validDownloadPath } from "../../../lib/download-path.mjs";
 import { sign, createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { serve } from "../../../lib/downloads";
@@ -11,10 +12,11 @@ export async function POST(req: Request) {
     req.headers.get("x-share-confirmed") !== "yes"
   )
     return new Response(null, { status: 403 });
-  if (Number(req.headers.get("content-length")) !== 48)
+  if (Number(req.headers.get("content-length")) > 300)
     return new Response(null, { status: 400 });
-  const token = await req.text();
-  if (!/^[a-f0-9]{48}$/.test(token)) return new Response(null, { status: 400 });
+  const input = await req.text();
+  const path = /^[a-f0-9]{48}$/.test(input) ? "/api/download?request=" + input : input;
+  if (!validDownloadPath(path)) return new Response(null, { status: 400 });
   const key = await readFile(
     /* webpackIgnore: true */ ".local/share-private.pem",
   ).catch(() => null);
@@ -23,7 +25,7 @@ export async function POST(req: Request) {
       status: 503,
     });
   const local = await serve(
-    new Request("http://127.0.0.1:3200/api/download?request=" + token),
+    new Request("http://127.0.0.1:3200" + path),
   );
   if (!local.ok) return local;
   const name = local.headers.get("content-disposition")?.split('"')[1];
@@ -67,7 +69,7 @@ export async function POST(req: Request) {
       );
     const data = await result.json();
     if (
-      !/^\/api\/download\?request=[a-f0-9]{48}$/.test(data.path) ||
+      !validDownloadPath(data.path) ||
       data.name !== name ||
       data.size !== bytes.length
     )

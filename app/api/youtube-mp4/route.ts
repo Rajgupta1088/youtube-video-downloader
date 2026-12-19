@@ -58,7 +58,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 20 },
+    { version: 21 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
   mkdir,
@@ -20,6 +20,14 @@ const root = join(
 );
 const lifetime = 3600000;
 const tokenPattern = /^[a-f0-9]{48}$/;
+function downloadPath(token: string, name: string, expires: number, key?: string) {
+  const base = "/api/download?request=" + token;
+  if (!key) return base; // Existing tickets expire within one hour.
+  const path = base + "&expire_ts=" + Math.ceil(expires / 1000) + "&title=" + name;
+  const signature = createHmac("sha256", key).update(path).digest("hex");
+  return path + "&sign=" + signature;
+}
+
 const remove = (folder: string) =>
   rm(folder, { recursive: true, force: true }).catch(() => {});
 async function usage() {
@@ -61,12 +69,13 @@ export async function publish(
   const token = randomBytes(24).toString("hex");
   const folder = join(root, token);
   const expires = Date.now() + lifetime;
+  const key = randomBytes(32).toString('hex');
   await mkdir(folder, { mode: 0o700 });
   try {
     await rename(file, join(folder, "media"));
     await writeFile(
       join(folder, "info"),
-      JSON.stringify({ name, expires, size, listedHeight }),
+      JSON.stringify({ name, expires, size, listedHeight, key }),
     );
   } catch (error) {
     await remove(folder);
@@ -74,7 +83,7 @@ export async function publish(
   }
   setTimeout(() => void remove(folder), lifetime).unref();
   return Response.json(
-    { path: "/api/download?request=" + token, name, size, expires },
+    { path: downloadPath(token, name, expires, key), name, size, expires },
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
@@ -88,7 +97,7 @@ export async function serve(req: Request) {
   if (!tokenPattern.test(token)) return missing();
   const folder = join(root, token);
   try {
-    const { expires, name, size } = JSON.parse(
+    const { expires, name, size, key } = JSON.parse(
       await readFile(join(folder, "info"), "utf8"),
     );
     if (Date.now() >= expires) {
@@ -96,6 +105,12 @@ export async function serve(req: Request) {
       return missing();
     }
     if (!/^[\w-]{1,60}\.(mp4|mp3)$/.test(name)) return missing();
+    if (key) {
+      const expected = Buffer.from(downloadPath(token, name, expires, key));
+      const actual = Buffer.from("/api/download" + new URL(req.url).search);
+      if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
+        return missing();
+    }
     const file = join(folder, "media");
     if ((await stat(file)).size !== size) return missing();
     const headers = new Headers({
@@ -147,7 +162,7 @@ export async function listedExports(id: string) {
     if (!tokenPattern.test(token)) continue;
     const folder = join(root, token);
     try {
-      const { name, expires, size, listedHeight } = JSON.parse(
+      const { name, expires, size, listedHeight, key } = JSON.parse(
         await readFile(join(folder, "info"), "utf8"),
       );
       if (expires <= Date.now()) {
@@ -165,7 +180,7 @@ export async function listedExports(id: string) {
         expires,
         size,
         height: listedHeight,
-        path: "/api/download?request=" + token,
+        path: downloadPath(token, name, expires, key),
       });
     } catch {
       continue;
