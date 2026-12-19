@@ -1,4 +1,5 @@
 "use client";
+import { isHosted } from "../lib/site-origins.mjs";
 import { useEffect, useState, useRef } from "react";
 import {
   Clipboard,
@@ -248,7 +249,7 @@ export function Studio({
           method: "POST", headers: {"Content-Type":"text/plain"}, body: video
         });
         if (!res.ok) {
-          if (location.origin === "https://nimble-brown-spider-64.hostingersite.com" &&
+          if (isHosted(location.origin) &&
               [422, 503, 504].includes(res.status)) setFailedVideo(video);
           throw Error(await res.text());
         }

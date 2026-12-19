@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { mediaLink, choices } from "../lib/media-link.mjs";
 import { locales } from "../lib/copy";
-import { host } from "../lib/share-config";
+import { isHosted } from "../lib/site-origins.mjs";
 
 const desktop = "http://127.0.0.1:3200";
 function requestMedia(local: boolean, body: string, signal: AbortSignal) {
@@ -146,7 +146,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
   const [local, setLocal] = useState(false);
   const explicitOnline = useRef(false);
   useEffect(() => {
-    if (location.origin !== host) return;
+    if (!isHosted(location.origin)) return;
     setHosted(true);
     try {
       const saved = localStorage.getItem("clipnest.processor");
@@ -187,7 +187,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
         if (ctrl.signal.aborted) return;
         setInfo(data);
         if (!data.rows.length && !data.listed.length) {
-          if (!local && location.origin === host && data.notice) {
+          if (!local && isHosted(location.origin) && data.notice) {
             if (!explicitOnline.current && navigator.permissions) {
               const access = await navigator.permissions.query({
                 name: "local-network-access" as PermissionName,
@@ -545,7 +545,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
           {error}
           {handoff && link && (
             <div className="handoff">
-              {!local && location.origin === host && (
+              {!local && isHosted(location.origin) && (
                 <button type="button" className="reopen" disabled={busy}
                   onClick={() => changeProcessor(true)}>
                   Use this computer
