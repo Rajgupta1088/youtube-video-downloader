@@ -182,6 +182,16 @@ export function Studio({
   } catch {}
   const restricted = !upload && !!found && found !== "Direct";
   const video = watch.slice(-11);
+  const [localVideo, setLocalVideo] = useState("");
+  const [failedVideo, setFailedVideo] = useState("");
+  useEffect(() => {
+    if (location.origin !== "http://127.0.0.1:3200") return;
+    const id = new URLSearchParams(location.hash.slice(1)).get("video");
+    if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) {
+      setUrl("https://www.youtube.com/watch?v=" + id);
+      setLocalVideo(id);
+    }
+  }, []);
   const [panel, setPanel] = useState<any>(null);
   const preview = panel?.video === video ? panel : null;
   useEffect(() => {
@@ -233,10 +243,15 @@ export function Studio({
     try {
       const f = new FormData(e.currentTarget);
       if (restricted && watch) {
+        setFailedVideo("");
         const res = await fetch("/api/youtube-mp4", {
           method: "POST", headers: {"Content-Type":"text/plain"}, body: video
         });
-        if (!res.ok) throw Error(await res.text());
+        if (!res.ok) {
+          if (location.origin === "https://nimble-brown-spider-64.hostingersite.com" &&
+              [422, 503, 504].includes(res.status)) setFailedVideo(video);
+          throw Error(await res.text());
+        }
         const a = document.createElement("a");
         a.href = URL.createObjectURL(await res.blob());
         a.download = video + ".mp4";
@@ -498,6 +513,20 @@ export function Studio({
               · 32 MiB max
             </div>
           )}
+          {restricted && watch && localVideo === video && (
+            <p className="notice" role="status">Link received. Check the preview and click Download MP4 to save an authorized video on this computer.</p>
+          )}
+          {restricted && watch && error && failedVideo === video && (
+            <section className="notice" role="alert">
+              <p>{error}</p>
+              <p>Already running Clipnest on this computer? Open the link locally, review it and click Download MP4.</p>
+              <a className="primary" target="_blank" rel="noopener noreferrer"
+                 href={"http://127.0.0.1:3200/en#video=" + video}>
+                Open local downloader
+              </a>
+              <p>For your own uploads, you can also download from <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer"><u>YouTube Studio</u></a>.</p>
+            </section>
+          )}
           {restricted && watch && (
             <section className="notice ytcard" aria-live="polite">
               <a
@@ -633,7 +662,7 @@ export function Studio({
             Try a sample video <ArrowRight size={15} />
           </button>
         )}
-      {error && (
+      {error && !(restricted && watch && failedVideo === video) && (
         <p role="alert" className="notice">
           {error}
         </p>
