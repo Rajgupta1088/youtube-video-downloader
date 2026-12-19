@@ -1,0 +1,16 @@
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY package*.json ./
+COPY prisma ./prisma
+RUN npm ci --ignore-scripts && npx prisma generate
+COPY next.config.mjs postcss.config.mjs next-env.d.ts tsconfig.json ./
+COPY app ./app
+COPY lib ./lib
+COPY scripts ./scripts
+COPY public ./public
+RUN npm run build && test -x download-tools/yt-dlp && test -x download-tools/ffmpeg && chown -R node:node .next
+ENV PROCESSOR_ONLY=1 NODE_ENV=production PORT=3000
+USER node
+CMD ["npm","start"]

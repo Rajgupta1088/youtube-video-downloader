@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: clipnest-processor
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.processor
+    healthCheckPath: /api/youtube-mp4
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PROCESSOR_ONLY
+        value: "1"
+      - key: PROCESSOR_SECRET
+        generateValue: true

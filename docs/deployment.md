@@ -12,3 +12,15 @@ Use a dedicated Linux VPS with Docker Engine and Compose v2. Keep PostgreSQL, Re
 8. Verify the business identity, contact details, local privacy notices and copyright procedures with the operator before launch. Moderate the inbox and define report deletion deadlines. Do not enable advertising before provider approval. Review keys, roles, retention and backups regularly.
 
 For multi-host workers configure private S3 storage or a shared filesystem. Do not expose the object directory as a static website. Changing SITE_URL requires a rebuild for generated SEO pages. Keep production databases separate from the integration tests.
+
+## Optional remote YouTube processor
+
+Without PROCESSOR_URL the website keeps using its built-in downloader. The processor is a separate Linux x64 service. It does not remove YouTube verification or guarantee video availability.
+
+1. Build from the repository root with `docker build -f Dockerfile.processor -t clipnest-processor .`. The build checks for yt-dlp and FFmpeg. Use a single instance because tickets and cooldowns are local to the instance.
+2. Generate a unique shared secret with `openssl rand -hex 32`. Store it as PROCESSOR_SECRET in both runtime secret stores. Never put the value in Git, build arguments, public variables or client code.
+3. Start with `docker run -d --name clipnest-processor --restart unless-stopped -p 127.0.0.1:3300:3000 -e PROCESSOR_SECRET clipnest-processor` after exporting the secret securely. The image sets PROCESSOR_ONLY=1. Leave PROCESSOR_URL unset here.
+4. Expose only POST /api/youtube-mp4 and GET/HEAD /api/download via HTTPS. Reject other paths at the reverse proxy. Pass Authorization and Range, disable caching and buffering, allow 180 seconds and restrict access to the website server where possible. Rate-limit public requests at the website. Avoid logging tokens and query strings.
+5. Confirm unauthenticated POST returns 401. Test an authorized public sample with the bearer secret and a JSON body containing action "inspect" and url. Confirm formats and a download work on that network before enabling routing.
+6. On the website set PROCESSOR_URL to the processor HTTPS origin and PROCESSOR_SECRET to the matching secret. Leave PROCESSOR_ONLY unset. Restart the website. Verify a new ticket, HEAD, GET and a byte range through the public domain. Tickets expire after an hour or on processor restart. The website still carries download traffic.
+7. To roll back, unset PROCESSOR_URL on the website and restart it. Existing remote tickets will become unavailable.

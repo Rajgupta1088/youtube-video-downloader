@@ -1,11 +1,20 @@
+import { relay, workerAuthorized } from "../../../lib/processor.mjs";
 import { serve, publish } from "../../../lib/downloads";
 import { host, publicKey } from "../../../lib/share-config";
 import { createHash, verify } from "node:crypto";
 import { mkdtemp, rm, open } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-export const GET = serve;
-export const HEAD = serve;
+export async function GET(req: Request) {
+  const worker = process.env.PROCESSOR_ONLY === "1";
+  if (worker && !workerAuthorized(req, process.env.PROCESSOR_SECRET))
+    return new Response(null, { status: 401 });
+  const local = await serve(req);
+  if (!worker && process.env.PROCESSOR_URL && local.status === 410)
+    return relay(req, undefined);
+  return local;
+}
+export const HEAD = GET;
 
 const used = new Set<string>();
 export async function POST(req: Request) {

@@ -1,3 +1,4 @@
+import { relay, workerAuthorized } from "../../../lib/processor.mjs";
 import { createInspectionGate } from "../../../lib/inspection-gate.mjs";
 import { describeMedia, isVariant } from "../../../lib/describe-media.mjs";
 import { nodeYoutube } from "../../../lib/node-youtube.mjs";
@@ -106,6 +107,11 @@ export function OPTIONS(req: Request) {
     : new Response(null, { status: 403 });
 }
 export async function POST(req: Request) {
+  if (process.env.PROCESSOR_ONLY === "1") {
+    if (!workerAuthorized(req, process.env.PROCESSOR_SECRET))
+      return new Response(null, { status: 401 });
+    return processMedia(req);
+  }
   if (paired(req) && req.headers.get("x-clipnest-local") === "1") {
     const result = await processMedia(req);
     for (const [key, value] of Object.entries(cors(req))) result.headers.set(key, value);
@@ -135,6 +141,8 @@ async function processMedia(req: Request) {
     return new Response("Use a supported public video link and format.", {
       status: 400,
     });
+  if (process.env.PROCESSOR_ONLY === "1" && link.site !== "YouTube")
+    return new Response(null, { status: 400 });
   const ext = mode === "mp3" ? "mp3" : "mp4";
   const id = link.id;
   const listed =
@@ -150,7 +158,12 @@ async function processMedia(req: Request) {
       { headers: noStore },
     );
   const delivery = payload.delivery;
+  const remote = link.site === "YouTube" && process.env.PROCESSOR_URL &&
+    process.env.PROCESSOR_ONLY !== "1" && !paired(req);
+  const job = JSON.stringify({ url: link.url, action: inspect ? "inspect" : undefined,
+    mode: inspect ? undefined : mode, delivery: delivery === "link" ? "link" : undefined });
   const execute = async () => {
+    if (remote) return relay(req, job);
     let dir;
     const failures: Record<string, string> = {};
     try {
