@@ -81,7 +81,7 @@ def authorized(req):
 
 @app.get("/api/youtube-mp4")
 async def health():
-    return {"version": 23, "processor": "fastapi", "yt_dlp": __version__}
+    return {"version": 24, "processor": "fastapi", "yt_dlp": __version__}
 
 
 def describe(info):
@@ -115,13 +115,15 @@ def describe(info):
 
 
 class ToolError(Exception):
-    pass
+    def __init__(self, detail, returncode=None, tool="yt-dlp"):
+        super().__init__(detail)
+        self.returncode = returncode
+        self.tool = tool
 
 
 def classify_failure(stderr):
     # Do not log stderr: it may contain signed media URLs or request data.
-    errors = [line for line in stderr.splitlines() if line.startswith("ERROR:")]
-    detail = errors[-1] if errors else stderr
+    detail = re.split(r"(?m)^ERROR:", stderr)[-1]
     for pattern, code in (
         (r"\bHTTP(?: Error|/\d(?:\.\d)?)? 429\b", "HTTP_429"),
         (r"\b(?:current session|your account) has been rate-limited", "SESSION_LIMIT"),
@@ -131,10 +133,37 @@ def classify_failure(stderr):
         (r"timed out|timeout", "TIMEOUT"),
         (r"requested format|no video formats", "NO_FORMAT"),
         (r"private video|video unavailable", "UNAVAILABLE"),
+        (r"captcha|verify your age", "VERIFICATION"),
+        (r"not available in your country|geo.restricted", "REGION"),
+        (r"content isn['’]t available|temporarily unavailable", "SOURCE_UNAVAILABLE"),
+        (r"name resolution|getaddrinfo|failed to resolve", "DNS"),
+        (r"certificate verify failed|SSL:|TLS handshake", "TLS"),
+        (r"connection (?:reset|refused|aborted)|network is unreachable", "CONNECTION"),
+        (r"no space left|disk quota", "STORAGE"),
+        (r"permission denied|read-only file system", "PERMISSIONS"),
+        (r"no module named|modulenotfounderror|importerror", "DEPENDENCY"),
+        (r"unrecognized arguments|no such option|invalid filter", "OPTIONS"),
+        (r"javascript runtime|challenge solving|signature extraction|n challenge", "PLAYER_JS"),
+        (r"unable to download|failed to download", "FETCH_FAILED"),
+        (r"unable to extract|failed to extract", "PARSE_FAILED"),
     ):
         if re.search(pattern, detail, re.I):
             return code
     return "TOOL_ERROR"
+
+
+def diagnostic(exc):
+    # Only fixed labels and numeric status codes may cross the relay.
+    detail = str(exc)
+    code = classify_failure(detail)
+    if exc.returncode is not None and exc.returncode < 0:
+        code = "PROCESS_SIGNAL"
+    elif not detail.strip():
+        code = "EMPTY_STDERR"
+    statuses = re.findall(r"\bHTTP(?: Error|/\d(?:\.\d)?)? ([45]\d\d)\b", detail, re.I)
+    evidence = sorted({classify_failure(line) for line in detail.splitlines()} - {"TOOL_ERROR", code})
+    return code, (f"tool={exc.tool} exit={exc.returncode} code={code} "
+                  f"http={','.join(statuses[-3:]) or '-'} hints={','.join(evidence) or '-'}")
 
 
 def cooldown(streak):
@@ -151,7 +180,8 @@ async def run(folder, *args):
             proc.kill()
             await proc.wait()
     if proc.returncode:
-        raise ToolError(stderr.decode(errors="replace"))
+        raise ToolError(stderr.decode(errors="replace"), proc.returncode,
+                        "yt-dlp" if args[0] == sys.executable else "ffmpeg")
     return stdout
 
 
@@ -252,7 +282,7 @@ async def media(req: Request):
         except ValueError:
             return error("Choose a recorded video up to 60 minutes.", 422)
         except ToolError as exc:
-            code = classify_failure(str(exc))
+            code, summary = diagnostic(exc)
             retry = 0
             if code in {"HTTP_429", "RATE_LIMIT", "SESSION_LIMIT"}:
                 now = time.monotonic()
@@ -260,7 +290,9 @@ async def media(req: Request):
                 last_limit = now
                 retry = cooldown(limit_streak)
                 limited_until = now + retry
-            logger.warning("extractor failed inspect=%s code=%s retry_seconds=%d", inspect, code, retry)
+            logger.warning("extractor failed inspect=%s %s retry_seconds=%d", inspect, summary, retry)
+            if inspect and body.get("diagnostics") is True:
+                return error(summary, 429 if retry else 422, retry)
             if retry:
                 return error("YouTube rate limited this processor. Try later.", 429, retry)
             return error("This source or format is unavailable.", 422)

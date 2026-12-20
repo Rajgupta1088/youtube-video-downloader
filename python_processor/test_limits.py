@@ -7,6 +7,14 @@ from python_processor import main
 
 
 class LimitTests(unittest.IsolatedAsyncioTestCase):
+    def test_diagnostics_are_safe_and_keep_warning_context(self):
+        detail = "WARNING: HTTP Error 403 https://private.example/key\nERROR: failed\nSign in to continue"
+        code, summary = main.diagnostic(main.ToolError(detail, 1))
+        self.assertEqual(code, "VERIFICATION")
+        self.assertEqual(summary, "tool=yt-dlp exit=1 code=VERIFICATION http=403 hints=HTTP_403")
+        self.assertEqual(main.diagnostic(main.ToolError("", -9))[0], "PROCESS_SIGNAL")
+        self.assertEqual(main.diagnostic(main.ToolError("unknown secret", 1))[0], "TOOL_ERROR")
+
     def test_categories(self):
         for detail, expected in [
             ("HTTP Error 429: Too Many Requests", "HTTP_429"),
