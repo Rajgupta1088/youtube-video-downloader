@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { workerAuthorized, relay } from "../lib/processor.mjs";
+import { workerAuthorized, relay, relayMedia } from "../lib/processor.mjs";
 import { validate } from "../lib/config.mjs";
 
 const env = { PROCESSOR_URL: "https://processor.example", PROCESSOR_SECRET: "t".repeat(48) };
 const api = "https://app.example/api/youtube-mp4";
 const post = new Request(api, { method: "POST", headers: { cookie: "private" } });
+
+test("only refused loopback media jobs fall back to local processing", async () => {
+  const local = { ...env, PROCESSOR_URL: "http://127.0.0.1:8788" };
+  const refused = async () => { throw Error("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
+  assert.equal(await relayMedia(post, "{}", local, refused), null);
+  assert.equal((await relay(post, "{}", local, refused)).status, 503);
+  assert.equal((await relayMedia(post, "{}", env, refused)).status, 503);
+  for (const status of [401, 429, 503]) {
+    const result = await relayMedia(post, "{}", local, async () => new Response(null, { status }));
+    assert.equal(result.status, status === 429 ? 429 : 503);
+  }
+});
 
 test("HTTP relay is limited to a dedicated loopback port with authentication", async () => {
   const config = { ...env, PROCESSOR_URL: "http://127.0.0.1:8788" };

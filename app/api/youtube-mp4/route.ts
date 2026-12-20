@@ -1,4 +1,4 @@
-import { relay, workerAuthorized } from "../../../lib/processor.mjs";
+import { relayMedia, workerAuthorized } from "../../../lib/processor.mjs";
 import { createInspectionGate } from "../../../lib/inspection-gate.mjs";
 import { classify } from "../../../lib/failures.mjs";
 import {downloadAllowed} from "../../../lib/permission.mjs";
@@ -178,10 +178,13 @@ async function processMedia(req: Request) {
     mode: inspect ? undefined : mode, delivery: delivery === "link" ? "link" : undefined });
   const execute = async () => {
     if (remote) {
-      const response=await relay(req,job);
-      if(inspect && response.ok && process.env.QUEUE_SOURCE_JOBS==="1")
-        response.headers.set("X-Background-Jobs","1");
-      return response;
+      const response = await relayMedia(req, job);
+      if (response) {
+        if (inspect && response.ok && process.env.QUEUE_SOURCE_JOBS === "1")
+          response.headers.set("X-Background-Jobs", "1");
+        return response;
+      }
+      console.warn("Loopback processor refused connection. Processing in Next.js.");
     }
     let dir;
     const failures: Record<string, string> = {};
