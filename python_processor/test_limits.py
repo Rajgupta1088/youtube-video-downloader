@@ -52,7 +52,7 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
         provider = AsyncMock(side_effect=[limited, limited, main.Response(), limited])
         with TemporaryDirectory() as root, patch.object(main, "authorized", return_value=True), \
                 patch.object(main, "process", provider), patch.object(main, "time") as clock, \
-                patch.multiple(main, next_start=0, last_limit=0, limit_streak=0, limited_until=0), \
+                patch.multiple(main, next_start=0, limits={}), \
                 patch.object(main.app.state, "root", Path(root), create=True):
             for now, seconds in [(10,60), (20,50), (70,120), (190,None), (200,60)]:
                 clock.monotonic.return_value = now
@@ -60,3 +60,19 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 429 if seconds else 200)
                 self.assertEqual(response.headers.get("Retry-After"), str(seconds) if seconds else None)
             self.assertEqual(provider.await_count, 4)
+    async def test_cooldowns_are_isolated_by_provider(self):
+        req = main.Request({"type": "http", "headers": []})
+        limited = main.ToolError("HTTP Error 429")
+        provider = AsyncMock(side_effect=[limited, main.Response(), limited, main.Response(), main.Response(), main.Response()])
+        with TemporaryDirectory() as root, patch.object(main, "authorized", return_value=True), patch.object(main, "process", provider), patch.object(main, "time") as clock, patch.multiple(main, FREE=True, next_start=0, limits={}), patch.object(main.app.state, "root", Path(root), create=True):
+            yt = "https://www.youtube.com/watch?v=abcdefghijk"
+            ig = "https://www.instagram.com/reel/ABC123/"
+            fb = "https://www.facebook.com/reel/12345"
+            for now, url, status, retry in [(10, yt, 429, "60"), (16, ig, 200, None), (22, fb, 429, "60"), (28, yt, 429, "42"), (34, fb, 429, "48"), (40, ig, 200, None), (70, yt, 200, None), (76, fb, 429, "6"), (82, fb, 200, None)]:
+                clock.monotonic.return_value = now
+                req._body = ('{"action":"inspect","url":"' + url + '"}').encode()
+                response = await main.media(req)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.headers.get("Retry-After"), retry)
+            self.assertEqual(provider.await_count, 6)
+            

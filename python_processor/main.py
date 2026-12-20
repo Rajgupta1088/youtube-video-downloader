@@ -31,9 +31,7 @@ cache = {}
 sources = {}
 busy = asyncio.Lock()
 next_start = 0
-limit_streak = 0
-last_limit = 0
-limited_until = 0
+limits = {}  # provider -> (streak, last failure, cooldown deadline)
 
 
 async def discard(token):
@@ -316,7 +314,7 @@ async def process(video, mode, inspect, link, folder):
 
 @app.post("/api/youtube-mp4")
 async def media(req: Request):
-    global next_start, limit_streak, last_limit, limited_until
+    global next_start
     if not authorized(req):
         return error("Unauthorized", 401)
     raw = bytearray()
@@ -337,6 +335,7 @@ async def media(req: Request):
     if not (match or (FREE and SOCIAL.fullmatch(video))) or not (inspect or re.fullmatch(r"720|1080|2160|mp3|v:[A-Za-z0-9_-]{1,60}(?:\+[A-Za-z0-9_-]{1,60})?", mode)):
         return error("Invalid video URL or format", 400)
     if FREE:
+
         if (body.keys() - {"url", "action", "mode", "diagnostics", "delivery", "authorized"}
                 or body.get("action") not in (None, "inspect")
                 or body.get("delivery") not in (None, "link")
@@ -344,6 +343,8 @@ async def media(req: Request):
             return error("Invalid request", 400)
         if not inspect and body.get("authorized") is not True:
             return error("Media not authorized", 403)
+    provider = "youtube" if match else ("instagram" if video.startswith("https://www.instagram.com/") else "facebook")
+    limited_until = limits.get(provider, (0, 0, 0))[2]
     now = time.monotonic()
     if inspect and video in cache and cache[video][0] > now:
         return JSONResponse(cache[video][1])
@@ -361,7 +362,7 @@ async def media(req: Request):
                 async with asyncio.timeout((25 if inspect else 60) if FREE else (45 if inspect else 145)):
                     result = await process(video, mode, inspect, body.get("delivery") == "link", Path(tmp))
                     if result.status_code == 200:
-                        limit_streak = 0
+                        limits.pop(provider, None)
                     return result
         except TimeoutError:
             logger.warning("processor timeout inspect=%s", inspect)
@@ -375,10 +376,10 @@ async def media(req: Request):
             retry = 0
             if code in {"HTTP_429", "RATE_LIMIT", "SESSION_LIMIT"}:
                 now = time.monotonic()
-                limit_streak = 1 if now - last_limit > 7200 else limit_streak + 1
-                last_limit = now
-                retry = cooldown(limit_streak)
-                limited_until = now + retry
+                streak, last_limit, _ = limits.get(provider, (0, 0, 0))
+                streak = 1 if now - last_limit > 7200 else streak + 1
+                retry = cooldown(streak)
+                limits[provider] = (streak, now, now + retry)
             logger.warning("extractor failed inspect=%s %s retry_seconds=%d", inspect, summary, retry)
             if not FREE and inspect and body.get("diagnostics") is True:
                 return error(summary, 429 if retry else 422, retry)
