@@ -225,7 +225,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
   ) {
     if (busy) return;
     reset();
-    if(info?.rows.length && !authorized){
+    if((info?.rows.length || selected === "progressive") && !authorized){
       fail("Confirm permission before requesting a download.");
       return;
     }
@@ -423,10 +423,16 @@ export function DownloadPanel({ lang }: { lang: string }) {
               </button>
             </div>
           ))}
-          {info.rows.length>0 && <label className="consent">
+          {(info.rows.length>0 || (link.site === "YouTube" && !info.background)) && <label className="consent">
             <input type="checkbox" disabled={busy} checked={authorized} onChange={e=>setAuthorized(e.target.checked)}/>
             I own this media or have permission to download it.
           </label>}
+          {link.site === "YouTube" && !info.background && (
+            <button type="button" className="saveclip" disabled={busy || !authorized}
+              onClick={() => void prepare("progressive")}>
+              {hi ? "Audio ke saath MP4 link banayein" : "Get MP4 link with audio"}
+            </button>
+          )}
           {link?.site === "YouTube" && automatic.length > 0 && (
             <button
               type="button"

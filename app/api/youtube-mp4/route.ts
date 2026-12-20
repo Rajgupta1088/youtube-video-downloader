@@ -144,7 +144,9 @@ async function processMedia(req: Request) {
   const link = mediaLink(payload?.url);
   const mode = payload?.mode;
   const inspect = payload?.action === "inspect";
-  if (!link || (!inspect && !choices.includes(mode) && !isVariant(mode)))
+  const progressive = !inspect && link?.site === "YouTube" &&
+    mode === "progressive" && payload.delivery === "link";
+  if (!link || (!inspect && !progressive && !choices.includes(mode) && !isVariant(mode)))
     return new Response("Use a supported public video link and format.", {
       status: 400,
     });
@@ -296,7 +298,7 @@ async function processMedia(req: Request) {
         "node:" + process.execPath,
         ...(merge ? ["--ffmpeg-location", ffmpeg] : []),
       ];
-      const node = link.site === "YouTube" && (inspect || mode !== "mp3")
+      const node = !progressive && link.site === "YouTube" && (inspect || mode !== "mp3")
         ? await nodeYoutube({
             id, mode, inspect, merge, dir, signal: req.signal, failures, diagnostics,
             mux: () => run(ffmpeg, [
@@ -326,7 +328,8 @@ async function processMedia(req: Request) {
         binary,
         [
           ...common,
-          ...formatArgs(mode, merge),
+          // yt-dlp resolves and consumes the temporary URL on this server.
+          ...(progressive ? ["-f", "best[ext=mp4][protocol=https]"] : formatArgs(mode, merge)),
           "-o",
           mode === "mp3" ? "source.media" : "clip.%(ext)s",
           source,
