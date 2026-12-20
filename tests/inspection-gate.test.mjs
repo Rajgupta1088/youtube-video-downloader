@@ -2,6 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createInspectionGate } from "../lib/inspection-gate.mjs";
 
+test("remote formats are reusable for 90 seconds, including background job support", async () => {
+  let time = 0;
+  const gate = createInspectionGate(() => time);
+  const signal = new AbortController().signal;
+  const data = { rows: [{ mode: "720" }], listed: [] };
+  const run = () => Response.json(data, { headers: {
+    "X-Media-Processor": "render", "X-Background-Jobs": "1",
+  } });
+  await gate("a", run, signal, true);
+  const hit = await gate("a", assert.fail, signal, true);
+  assert.deepEqual(await hit.json(), data);
+  assert.equal(hit.headers.get("X-Background-Jobs"), "1");
+  time = 6000;
+  assert.equal(await (await gate("a", () => new Response("diagnostics"), signal)).text(), "diagnostics");
+  time = 90000;
+  assert.equal(await (await gate("a", () => new Response("fresh"), signal, true)).text(), "fresh");
+});
+
 test("a short processor throttle does not become a minute-long lockout", async () => {
   let time = 0;
   const gate = createInspectionGate(() => time);

@@ -62,7 +62,7 @@ async function prepareTools() {
 }
 export function GET() {
   return Response.json(
-    { version: 21 },
+    { version: 22 },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -172,6 +172,7 @@ async function processMedia(req: Request) {
   const remote = link.site === "YouTube" && process.env.PROCESSOR_URL &&
     process.env.PROCESSOR_ONLY !== "1" && !paired(req);
   const job = JSON.stringify({ url: link.url, action: inspect ? "inspect" : undefined,
+    diagnostics: diagnostics ? true : undefined,
     mode: inspect ? undefined : mode, delivery: delivery === "link" ? "link" : undefined });
   const execute = async () => {
     if (remote) {
@@ -501,19 +502,25 @@ async function processMedia(req: Request) {
         { status: 422 },
       );
     } finally {
-      if (!inspect) active = false;
       if (dir)
         await rm(dir, { recursive: true, force: true }).catch(() =>
           console.error("Temporary file cleanup failed"),
         );
     }
   };
-  if (inspect) return (link.site === "YouTube" ? inspectOnce : inspectOther)(link.url, execute, req.signal);
+  if (inspect) return (link.site === "YouTube" ? inspectOnce : inspectOther)(
+    link.url, execute, req.signal, Boolean(remote && !diagnostics),
+  );
   if (active || Date.now() < nextStart)
     return new Response("Downloader busy. Try again in a few seconds.", {
       status: 429,
     });
   active = true;
   nextStart = Date.now() + 5000;
-  return execute();
+  try {
+    return await execute();
+  } finally {
+    // The relay returns before the local temporary-file cleanup runs.
+    active = false;
+  }
 }
