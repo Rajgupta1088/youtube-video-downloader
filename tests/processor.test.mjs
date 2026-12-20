@@ -6,6 +6,23 @@ const env = { PROCESSOR_URL: "https://processor.example", PROCESSOR_SECRET: "t".
 const api = "https://app.example/api/youtube-mp4";
 const post = new Request(api, { method: "POST", headers: { cookie: "private" } });
 
+test("HTTP relay is limited to a dedicated loopback port with authentication", async () => {
+  const config = { ...env, PROCESSOR_URL: "http://127.0.0.1:8788" };
+  let calls = 0;
+  const send = async (url, init) => {
+    calls++;
+    assert.equal(url.href, config.PROCESSOR_URL + "/api/youtube-mp4");
+    assert.equal(workerAuthorized(init, config.PROCESSOR_SECRET), true);
+    assert.equal(init.redirect, "error");
+    return Response.json({});
+  };
+  assert.equal((await relay(post, "{}", config, send)).status, 200);
+  for (const target of ["127.0.0.1", "127.0.0.1.example:8788", "192.168.1.2:8788", "user@127.0.0.1:8788"]) {
+    assert.equal((await relay(post, "{}", { ...config, PROCESSOR_URL: "http://" + target }, send)).status, 503);
+  }
+  assert.equal(calls, 1);
+});
+
 test("processor requires a matching secret and forwards no browser credentials", async () => {
   assert.equal(workerAuthorized(post, env.PROCESSOR_SECRET), false);
   assert.equal(workerAuthorized(post, ""), false);
