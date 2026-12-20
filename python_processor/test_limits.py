@@ -1,0 +1,35 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+from python_processor import main
+
+
+class LimitTests(unittest.IsolatedAsyncioTestCase):
+    def test_categories(self):
+        for detail, expected in [
+            ("HTTP Error 429: Too Many Requests", "HTTP_429"),
+            ("The current session has been rate-limited by YouTube", "SESSION_LIMIT"),
+            ("[youtube] abc429defgh: Sign in to confirm", "VERIFICATION"),
+            ("WARNING: HTTP Error 429\nERROR: HTTP Error 403", "HTTP_403"),
+            ("read timed out", "TIMEOUT"),
+        ]:
+            self.assertEqual(main.classify_failure(detail), expected)
+        self.assertEqual(main.cooldown(100), 3600)
+
+    async def test_cooldown_blocks_repeats_then_resets_on_success(self):
+        req = main.Request({"type": "http", "headers": []})
+        req._body = b'{"action":"inspect","url":"https://www.youtube.com/watch?v=abcdefghijk"}'
+        limited = main.ToolError("HTTP Error 429")
+        provider = AsyncMock(side_effect=[limited, limited, main.Response(), limited])
+        with TemporaryDirectory() as root, patch.object(main, "authorized", return_value=True), \
+                patch.object(main, "process", provider), patch.object(main, "time") as clock, \
+                patch.multiple(main, next_start=0, last_limit=0, limit_streak=0, limited_until=0), \
+                patch.object(main.app.state, "root", Path(root), create=True):
+            for now, seconds in [(10,60), (20,50), (70,120), (190,None), (200,60)]:
+                clock.monotonic.return_value = now
+                response = await main.media(req)
+                self.assertEqual(response.status_code, 429 if seconds else 200)
+                self.assertEqual(response.headers.get("Retry-After"), str(seconds) if seconds else None)
+            self.assertEqual(provider.await_count, 4)

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -26,6 +27,9 @@ files = {}
 cache = {}
 busy = asyncio.Lock()
 next_start = 0
+limit_streak = 0
+last_limit = 0
+limited_until = 0
 
 
 def sweep():
@@ -77,7 +81,7 @@ def authorized(req):
 
 @app.get("/api/youtube-mp4")
 async def health():
-    return {"version": 22, "processor": "fastapi", "yt_dlp": __version__}
+    return {"version": 23, "processor": "fastapi", "yt_dlp": __version__}
 
 
 def describe(info):
@@ -112,6 +116,29 @@ def describe(info):
 
 class ToolError(Exception):
     pass
+
+
+def classify_failure(stderr):
+    # Do not log stderr: it may contain signed media URLs or request data.
+    errors = [line for line in stderr.splitlines() if line.startswith("ERROR:")]
+    detail = errors[-1] if errors else stderr
+    for pattern, code in (
+        (r"\bHTTP(?: Error|/\d(?:\.\d)?)? 429\b", "HTTP_429"),
+        (r"\b(?:current session|your account) has been rate-limited", "SESSION_LIMIT"),
+        (r"\btoo many requests\b|\brate[ -]limit(?:ed|ing)?\b", "RATE_LIMIT"),
+        (r"sign in|confirm you.re not a bot|login required", "VERIFICATION"),
+        (r"HTTP Error 403\b", "HTTP_403"),
+        (r"timed out|timeout", "TIMEOUT"),
+        (r"requested format|no video formats", "NO_FORMAT"),
+        (r"private video|video unavailable", "UNAVAILABLE"),
+    ):
+        if re.search(pattern, detail, re.I):
+            return code
+    return "TOOL_ERROR"
+
+
+def cooldown(streak):
+    return min(3600, 60 * 2 ** min(streak - 1, 6))
 
 
 async def run(folder, *args):
@@ -180,7 +207,7 @@ async def process(video, mode, inspect, link, folder):
 
 @app.post("/api/youtube-mp4")
 async def media(req: Request):
-    global next_start
+    global next_start, limit_streak, last_limit, limited_until
     if not authorized(req):
         return error("Unauthorized", 401)
     raw = bytearray()
@@ -203,8 +230,10 @@ async def media(req: Request):
     now = time.monotonic()
     if inspect and video in cache and cache[video][0] > now:
         return JSONResponse(cache[video][1])
+    if now < limited_until:
+        return error("YouTube rate limited this processor. Try later.", 429, math.ceil(limited_until - now))
     if busy.locked() or now < next_start:
-        return error("Processor busy. Please wait.", 429, max(5, int(next_start - now) + 1))
+        return error("Processor busy. Please wait.", 429, max(5, math.ceil(next_start - now)))
     sweep()
     if not inspect and len(files) >= 8:
         return error("Temporary storage busy.", 429, 30)
@@ -213,18 +242,27 @@ async def media(req: Request):
         try:
             with tempfile.TemporaryDirectory(dir=app.state.root) as tmp:
                 async with asyncio.timeout(45 if inspect else 145):
-                    return await process(video, mode, inspect, body.get("delivery") == "link", Path(tmp))
+                    result = await process(video, mode, inspect, body.get("delivery") == "link", Path(tmp))
+                    if result.status_code == 200:
+                        limit_streak = 0
+                    return result
         except TimeoutError:
             logger.warning("processor timeout inspect=%s", inspect)
             return error("Media processing timed out.", 504, 30)
         except ValueError:
             return error("Choose a recorded video up to 60 minutes.", 422)
         except ToolError as exc:
-            limited = bool(re.search(r"429|too many requests|rate.limit", str(exc), re.I))
-            logger.warning("extractor failed inspect=%s limited=%s", inspect, limited)
-            if limited:
-                next_start = time.monotonic() + 60
-                return error("YouTube rate limited this processor. Try later.", 429, 60)
+            code = classify_failure(str(exc))
+            retry = 0
+            if code in {"HTTP_429", "RATE_LIMIT", "SESSION_LIMIT"}:
+                now = time.monotonic()
+                limit_streak = 1 if now - last_limit > 7200 else limit_streak + 1
+                last_limit = now
+                retry = cooldown(limit_streak)
+                limited_until = now + retry
+            logger.warning("extractor failed inspect=%s code=%s retry_seconds=%d", inspect, code, retry)
+            if retry:
+                return error("YouTube rate limited this processor. Try later.", 429, retry)
             return error("This source or format is unavailable.", 422)
 
 
