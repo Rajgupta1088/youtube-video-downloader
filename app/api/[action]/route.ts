@@ -50,7 +50,7 @@ async function handle(req: NextRequest) {
     (!validOrigin(req) || req.headers.get("x-clip") !== "1")
   )
     return fail("Invalid origin", 403);
-  if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
+  if (process.env.RENDER_FREE_MODE === "1" || !process.env.REDIS_URL || !process.env.DATABASE_URL) {
     if (action === "session") return json({ hosts: [], hidden: [] });
     if (action === "youtube") return json({ files: [] });
     return fail("This installation supports YouTube MP4 downloads only.", 503);

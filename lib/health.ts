@@ -1,6 +1,10 @@
 import { services } from "./system.mjs";
 export async function health(workerOnly: boolean) {
   const headers = { "Cache-Control": "no-store" };
+  if (process.env.RENDER_FREE_MODE === "1")
+    return Response.json({ ok: !workerOnly, mode: "free", worker: "disabled", queue: false,
+      processor: "http-unprobed", persistent: false, sleepPossible: true },
+      { status: workerOnly ? 503 : 200, headers });
   try {
     if (!process.env.REDIS_URL || !process.env.DATABASE_URL) throw Error();
     const { db, redis, queue } = services();

@@ -8,5 +8,7 @@ services:
     healthCheckPath: /api/youtube-mp4
     autoDeployTrigger: "off"
     envVars:
+      - key: RENDER_FREE_MODE
+        value: "1"
       - key: PROCESSOR_SECRET
         generateValue: true

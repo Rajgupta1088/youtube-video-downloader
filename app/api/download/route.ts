@@ -1,3 +1,4 @@
+import { validOrigin } from "../../../lib/origin";
 import { relay, workerAuthorized } from "../../../lib/processor.mjs";
 import { revoke, serve, publish } from "../../../lib/downloads";
 import { host, publicKey } from "../../../lib/share-config";
@@ -14,6 +15,10 @@ export async function DELETE(req: Request) {
   )
     return new Response(null, { status: 401 });
   if (throttled(req)) return new Response(null, { status: 429 });
+  if (process.env.RENDER_FREE_MODE === "1") {
+    if (!validOrigin(req)) return new Response(null,{status:403});
+    return relay(req, undefined);
+  }
   const ok = await revoke(
     new URL(req.url).searchParams.get("request") || "",
     req.headers.get("x-revoke") || "",
@@ -28,6 +33,7 @@ export async function GET(req: Request) {
       status: 429,
       headers: { "Retry-After": "60" },
     });
+  if (process.env.RENDER_FREE_MODE === "1") return relay(req, undefined);
   const worker = process.env.PROCESSOR_ONLY === "1";
   if (worker && !workerAuthorized(req, process.env.PROCESSOR_SECRET))
     return new Response(null, { status: 401 });
@@ -45,6 +51,7 @@ export const HEAD = GET;
 
 const used = new Set<string>();
 export async function POST(req: Request) {
+  if (process.env.RENDER_FREE_MODE === "1") return new Response(null, {status:503});
   const proof = req.headers.get("x-clip-proof") || "";
   const signature = req.headers.get("x-clip-signature") || "";
   const [stamp, name, length, digest, nonce, height] = proof.split(":");

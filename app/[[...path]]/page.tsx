@@ -28,7 +28,7 @@ import {
   siVimeo,
   siReddit,
 } from "simple-icons";
-import { tools, pages, aliases } from "../../lib/catalog.mjs";
+import { tools, pages, aliases, videoPages } from "../../lib/catalog.mjs";
 import { locales, base, legal } from "../../lib/copy";
 import { services } from "../../lib/system.mjs";
 import { Header, Studio, Admin, Report, Sponsor } from "../client";
@@ -87,7 +87,9 @@ function info(path: string[] = []) {
     : undefined;
   const platform = Object.hasOwn(pages, slug) ? pages[slug] : null;
   const policy = Object.hasOwn(legal, slug) ? legal[slug] : null;
+  const dedicated = Object.hasOwn(videoPages, slug);
   const title =
+    (dedicated && platform + " Video Downloader") ||
     (spec && label(lang, tool)) ||
     (platform && platform + (downloadable(platform)?" downloader":" link checker")) ||
     policy?.[0] ||
@@ -100,7 +102,7 @@ function info(path: string[] = []) {
       } as Record<string, string>
     )[slug];
   if (slug && typeof title !== "string") notFound();
-  const desc = spec
+  const desc = dedicated ? videoPages[slug as keyof typeof videoPages] : spec
     ? (lang === "en" ? spec[1] : title + " ? " + spec[2].toUpperCase()) +
       " " +
       t[12]
@@ -116,6 +118,7 @@ export function generateStaticParams() {
   return [
     [],
     ...["en", ...Object.keys(locales).slice(1)].map((l) => [l]),
+    ...Object.keys(videoPages).map((slug) => [slug]),
     ...keys.map((k) => ["en", k]),
     ["en", "tools"],
   ].map((path) => ({ path }));
@@ -133,7 +136,8 @@ export async function generateMetadata({ params }: Props) {
       : null;
   const description = override?.description || desc;
   const name = (override?.title || title || t[1] + " " + t[2]) + " | Clipnest";
-  const url = base + root + tool;
+  const dedicated = Object.hasOwn(videoPages, slug);
+  const url = base + (dedicated && lang === "en" ? "/" : root) + tool;
   return {
     title: name,
     description,
@@ -153,7 +157,7 @@ export async function generateMetadata({ params }: Props) {
     twitter: { card: "summary", title: name, description },
     robots: {
       index:
-        !platform &&
+        (!platform || dedicated) &&
         tool === slug &&
         !["admin", "files"].includes(slug) &&
         (!slug || lang === "en"),
@@ -296,7 +300,7 @@ export default async function Page({ params }: Props) {
           <section className="hero release">
             <Waves />
             <div className="heroInner">
-              <div className="sourcebar">{brands.slice(0,4).map((b,i)=><a key={b.title} href={root+Object.keys(pages).find(k=>pages[k]===support[i])}><svg viewBox="0 0 24 24" width="18" height="18" fill={i===3?"currentColor":"#"+b.hex}><path d={b.path}/></svg>{support[i]}</a>)}</div>
+              <div className="sourcebar">{brands.slice(0,4).map((b,i)=><a key={b.title} href={(lang === "en" && i < 3 ? "/" : root)+Object.keys(pages).find(k=>pages[k]===support[i])}><svg viewBox="0 0 24 24" width="18" height="18" fill={i===3?"currentColor":"#"+b.hex}><path d={b.path}/></svg>{support[i]}</a>)}</div>
               <h1>{lang==="en"?"Video":t[1]} <em>{t[2]}</em></h1>
               <p className="tagline">{lang==="en"?"Paste a public link. Choose MP4 or MP3. Save to your device.":t[3]}</p>
               <DownloadPanel lang={lang}/>
@@ -324,7 +328,7 @@ export default async function Page({ params }: Props) {
                     </a>
                   </p>
                 )}
-                {downloadable(platform)?<DownloadPanel lang={lang}/>:<Studio lang={lang}/>}
+                {downloadable(platform)?<DownloadPanel lang={lang} platform={Object.hasOwn(videoPages,slug) ? platform : undefined}/>:<Studio lang={lang}/>}
               </>
             ) : policy ? (
               <>

@@ -3,6 +3,7 @@ import { services, hash } from "../../../../lib/system.mjs";
 import { sourceFor } from "../../../../lib/sources";
 import { deliver, throttled } from "../../../../lib/delivery.mjs";
 export async function GET(req: NextRequest) {
+  if (process.env.RENDER_FREE_MODE === "1") return Response.json({error:"Studio disabled"}, {status:503});
   const session = req.cookies.get("clip")?.value;
   const token = req.nextUrl.searchParams.get("id") || "";
   if (!session || !/^[a-f0-9]{48}$/.test(token))

@@ -112,6 +112,10 @@ export function OPTIONS(req: Request) {
     : new Response(null, { status: 403 });
 }
 export async function POST(req: Request) {
+  if (process.env.RENDER_FREE_MODE === "1") {
+    if (!validOrigin(req)) return new Response("Invalid origin", {status:403});
+    return processMedia(req);
+  }
   if (process.env.PROCESSOR_ONLY === "1") {
     if (!workerAuthorized(req, process.env.PROCESSOR_SECRET))
       return new Response(null, { status: 401 });
@@ -154,8 +158,15 @@ async function processMedia(req: Request) {
     return new Response(null, { status: 400 });
   const ext = mode === "mp3" ? "mp3" : "mp4";
   const id = link.id;
+  const free = process.env.RENDER_FREE_MODE === "1";
+  if (free && link.site === "Facebook" && "short" in link && link.short)
+    return new Response("Open the Facebook share link and paste the full video or Reel URL.", {status:400});
+  if (free && !inspect && payload.authorized !== true)
+    return new Response("Confirm that you own this media or have permission to download it.", {
+      status: 403, headers: { ...noStore, "X-Error-Code": "SOURCE_UNAUTHORIZED" },
+    });
   const listed =
-    inspect && link.site === "YouTube" ? await listedExports(id) : [];
+    !free && inspect && link.site === "YouTube" ? await listedExports(id) : [];
   if(!listed.length && !downloadAllowed(link.site,id)){
     return new Response("This item is not approved for link downloads. Upload your own authorized export instead.",
       {status:403,headers:{...noStore,"X-Error-Code":"SOURCE_UNAUTHORIZED"}});
@@ -174,9 +185,11 @@ async function processMedia(req: Request) {
   const remote = link.site === "YouTube" && process.env.PROCESSOR_URL &&
     process.env.PROCESSOR_ONLY !== "1" && !paired(req);
   const job = JSON.stringify({ url: link.url, action: inspect ? "inspect" : undefined,
+    authorized: free && !inspect ? true : undefined,
     diagnostics: diagnostics ? true : undefined,
-    mode: inspect ? undefined : mode, delivery: delivery === "link" ? "link" : undefined });
+    mode: inspect ? undefined : free && progressive ? "720" : mode, delivery: delivery === "link" ? "link" : undefined });
   const execute = async () => {
+    if (free) return (await relayMedia(req, job)) ?? new Response("Processor unavailable", {status:503});
     if (remote) {
       const response = await relayMedia(req, job);
       if (response) {

@@ -64,7 +64,7 @@ function durationLabel(n: number) {
   const secs = Math.round(n);
   return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
 }
-export function DownloadPanel({ lang }: { lang: string }) {
+export function DownloadPanel({ lang, platform }: { lang: string; platform?: string }) {
   const [url, update] = useState("");
   const [mode, choose] = useState("720");
   const [busy, loading] = useState(false);
@@ -132,7 +132,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
   }, [ready]);
   const input = useRef<HTMLInputElement>(null);
   const current = useRef<AbortController | null>(null);
-  const link = mediaLink(url);
+  const parsed = mediaLink(url);
+  const mismatch = platform && parsed && parsed.site !== platform;
+  const link = mismatch ? null : parsed;
+  const hint = platform ? "Paste a " + platform + " video link" : locales[lang][4];
   const t = locales[lang];
   const audio = mode === "mp3";
   const hi = lang === "hi";
@@ -268,6 +271,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
               url: link.url,
               mode: selected,
               delivery: "link",
+              authorized,
             }), controller.signal);
           if (!response.ok) {
             if (auto && response.status === 413 && index + 1 < jobs.length) {
@@ -335,10 +339,10 @@ export function DownloadPanel({ lang }: { lang: string }) {
         <input
           ref={input}
           dir="ltr"
-          aria-label={t[4]}
+          aria-label={hint}
           autoComplete="off"
           inputMode="url"
-          placeholder={t[4]}
+          placeholder={hint}
           disabled={busy}
           value={url}
           onChange={(e) => {
@@ -372,6 +376,7 @@ export function DownloadPanel({ lang }: { lang: string }) {
           )}
         </button>
       </div>
+      {mismatch && <p role="alert">This is a {parsed?.site} link. Paste a {platform} link here.</p>}
       {checking ? (
         <div className="scanline" role="status">
           <LoaderCircle className="animate-spin" size={19} />

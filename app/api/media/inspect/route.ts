@@ -10,6 +10,7 @@ const json = (data: unknown, status = 200) =>
     headers: { "Cache-Control": "private,no-store" },
   });
 export async function POST(req: NextRequest) {
+  if (process.env.RENDER_FREE_MODE === "1") return Response.json({error:"Studio disabled"}, {status:503});
   const session = req.cookies.get("clip")?.value;
   if (!session || !validOrigin(req) || req.headers.get("x-clip") !== "1")
     return json({ code: "SOURCE_UNAUTHORIZED" }, 403);
