@@ -7,6 +7,23 @@ from python_processor import main
 
 
 class LimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reuse_only_for_same_video_before_expiry(self):
+        raw = b'{"duration":12,"formats":[{"format_id":"18","url":"https://example.org/private","ext":"mp4","height":360,"acodec":"aac","vcodec":"avc"}]}'
+        runner = AsyncMock(side_effect=[raw, main.ToolError("stop"), main.ToolError("stop")])
+        with TemporaryDirectory() as root, patch.object(main, "run", runner), \
+                patch.object(main, "time") as clock, patch.multiple(main, cache={}, sources={}):
+            clock.monotonic.return_value = 10
+            response = await main.process("abcdefghijk", "", True, False, Path(root))
+            self.assertNotIn(b"private", response.body)
+            with self.assertRaises(main.ToolError):
+                await main.process("abcdefghijk", "mp3", False, True, Path(root))
+            self.assertIn("--load-info-json", runner.await_args.args)
+            self.assertEqual((Path(root) / "source.json").read_bytes(), raw)
+            clock.monotonic.return_value = 131
+            with self.assertRaises(main.ToolError):
+                await main.process("abcdefghijk", "720", False, True, Path(root))
+            self.assertNotIn("--load-info-json", runner.await_args.args)
+
     def test_diagnostics_are_safe_and_keep_warning_context(self):
         detail = "WARNING: HTTP Error 403 https://private.example/key\nERROR: failed\nSign in to continue"
         code, summary = main.diagnostic(main.ToolError(detail, 1))
@@ -29,7 +46,9 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
     async def test_cooldown_blocks_repeats_then_resets_on_success(self):
         req = main.Request({"type": "http", "headers": []})
         req._body = b'{"action":"inspect","url":"https://www.youtube.com/watch?v=abcdefghijk"}'
-        limited = main.ToolError("HTTP Error 429")
+        limited = main.ToolError("WARNING: HTTP Error 429\n" +
+                                 "WARNING: HTTP Error 403\n" * 3 +
+                                 "ERROR: Unable to extract player response")
         provider = AsyncMock(side_effect=[limited, limited, main.Response(), limited])
         with TemporaryDirectory() as root, patch.object(main, "authorized", return_value=True), \
                 patch.object(main, "process", provider), patch.object(main, "time") as clock, \

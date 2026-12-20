@@ -25,6 +25,7 @@ SECRET = os.getenv("PROCESSOR_SECRET", "").encode()
 logger = logging.getLogger("uvicorn.error")
 files = {}
 cache = {}
+sources = {}
 busy = asyncio.Lock()
 next_start = 0
 limit_streak = 0
@@ -33,6 +34,9 @@ limited_until = 0
 
 
 def sweep():
+    for video, (expiry, _) in list(sources.items()):
+        if expiry <= time.monotonic():
+            del sources[video]
     for token, (path, expires, _) in list(files.items()):
         if expires <= time.time():
             try:
@@ -62,6 +66,8 @@ async def lifespan(app):
             with suppress(asyncio.CancelledError):
                 await task
             files.clear()
+            sources.clear()
+            cache.clear()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -81,7 +87,7 @@ def authorized(req):
 
 @app.get("/api/youtube-mp4")
 async def health():
-    return {"version": 24, "processor": "fastapi", "yt_dlp": __version__}
+    return {"version": 25, "processor": "fastapi", "yt_dlp": __version__}
 
 
 def describe(info):
@@ -161,6 +167,9 @@ def diagnostic(exc):
     elif not detail.strip():
         code = "EMPTY_STDERR"
     statuses = re.findall(r"\bHTTP(?: Error|/\d(?:\.\d)?)? ([45]\d\d)\b", detail, re.I)
+    # A final parsing failure can hide an earlier rate-limit response.
+    if "429" in statuses and code in {"PARSE_FAILED", "FETCH_FAILED", "TOOL_ERROR"}:
+        code = "HTTP_429"
     evidence = sorted({classify_failure(line) for line in detail.splitlines()} - {"TOOL_ERROR", code})
     return code, (f"tool={exc.tool} exit={exc.returncode} code={code} "
                   f"http={','.join(statuses[-3:]) or '-'} hints={','.join(evidence) or '-'}")
@@ -199,14 +208,25 @@ async def process(video, mode, inspect, link, folder):
             return error("No compatible formats.", 422)
         if len(cache) >= 80:
             cache.pop(next(iter(cache)))
-        cache[video] = (time.monotonic() + 120, data)
+        expiry = time.monotonic() + 120
+        cache[video] = (expiry, data)
+        # Keep signed stream metadata private and bounded independently of public rows.
+        if len(raw) <= 2 * 1024 * 1024:
+            if len(sources) >= 6:
+                sources.pop(next(iter(sources)))
+            sources[video] = (expiry, raw)
         return JSONResponse(data)
 
+    source = [url]
+    cached = sources.get(video)
+    if cached and cached[0] > time.monotonic():
+        (folder / "source.json").write_bytes(cached[1])
+        source = ["--load-info-json", "source.json"]
     audio = mode == "mp3"
     ext = "mp3" if audio else "mp4"
     output = folder / ("clip." + ext)
     if audio:
-        await run(folder, *common, "-f", "ba/b", "-o", "source.media", url)
+        await run(folder, *common, "-f", "ba/b", "-o", "source.media", *source)
         if (folder / "source.media").exists():
             await run(folder, FF, "-nostdin", "-loglevel", "error", "-protocol_whitelist",
                       "file", "-i", "source.media", "-vn", "-t", "3600", "-c:a",
@@ -220,7 +240,7 @@ async def process(video, mode, inspect, link, folder):
         else:
             selector = f"bv[ext=mp4][height<={mode}]+ba[ext=m4a]/b[ext=mp4][height<={mode}]"
         await run(folder, *common, "-f", selector, "--merge-output-format", "mp4",
-                  "-o", "clip.%(ext)s", url)
+                  "-o", "clip.%(ext)s", *source)
     if not output.exists() or not 0 < output.stat().st_size <= LIMIT:
         return error("No output within the 128 MiB limit.", 413)
     token = secrets.token_hex(24)
@@ -282,6 +302,8 @@ async def media(req: Request):
         except ValueError:
             return error("Choose a recorded video up to 60 minutes.", 422)
         except ToolError as exc:
+            sources.pop(video, None)
+            cache.pop(video, None)
             code, summary = diagnostic(exc)
             retry = 0
             if code in {"HTTP_429", "RATE_LIMIT", "SESSION_LIMIT"}:
