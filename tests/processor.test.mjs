@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workerAuthorized, relay } from "../lib/processor.mjs";
+import { validate } from "../lib/config.mjs";
 
 const env = { PROCESSOR_URL: "https://processor.example", PROCESSOR_SECRET: "t".repeat(48) };
 const api = "https://app.example/api/youtube-mp4";
@@ -8,6 +9,8 @@ const post = new Request(api, { method: "POST", headers: { cookie: "private" } }
 
 test("HTTP relay is limited to a dedicated loopback port with authentication", async () => {
   const config = { ...env, PROCESSOR_URL: "http://127.0.0.1:8788" };
+  assert.doesNotThrow(() => validate(config));
+  assert.throws(() => validate({ ...config, PROCESSOR_SECRET: "" }));
   let calls = 0;
   const send = async (url, init) => {
     calls++;
@@ -18,6 +21,7 @@ test("HTTP relay is limited to a dedicated loopback port with authentication", a
   };
   assert.equal((await relay(post, "{}", config, send)).status, 200);
   for (const target of ["127.0.0.1", "127.0.0.1.example:8788", "192.168.1.2:8788", "user@127.0.0.1:8788"]) {
+    assert.throws(() => validate({ ...config, PROCESSOR_URL: "http://" + target }));
     assert.equal((await relay(post, "{}", { ...config, PROCESSOR_URL: "http://" + target }, send)).status, 503);
   }
   assert.equal(calls, 1);
